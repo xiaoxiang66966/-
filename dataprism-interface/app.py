@@ -487,8 +487,8 @@ def _sig_token() -> str:
 # Sidebar: steps, data source, global configuration
 # --------------------------------------------------------------------------- #
 
-def _render_step_status() -> None:
-    run = st.session_state.get("analysis")
+def _render_step_status(run_fresh: bool) -> None:
+    run = st.session_state.get("analysis") if run_fresh else None
     loaded = st.session_state.get("dataset")
     steps = [
         ("1 数据与配置", loaded is not None),
@@ -746,7 +746,6 @@ def _build_context() -> tuple[AppContext, bool]:
     with st.sidebar:
         st.title("DataPrism")
         st.caption(f"数据集体检与偏差实验室 · v{dataprism.__version__}")
-        _render_step_status()
         st.divider()
         spec = _select_source()
         loaded, csv_options, dataset_cfg = _load_source(spec)
@@ -774,8 +773,15 @@ def _build_context() -> tuple[AppContext, bool]:
         )
 
         run = st.session_state.get("analysis")
-        if run is not None and state_key is not None and run.state_key != state_key:
+        run_fresh = (
+            run is not None
+            and state_key is not None
+            and run.state_key == state_key
+        )
+        if run is not None and state_key is not None and not run_fresh:
             st.warning("数据或配置已变化，旧分析结果已失效，请重新执行分析。")
+        st.divider()
+        _render_step_status(run_fresh)
 
     context = AppContext(
         spec=spec,
