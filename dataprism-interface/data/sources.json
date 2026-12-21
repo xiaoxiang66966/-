@@ -1,0 +1,44 @@
+{
+  "datasets": [
+    {
+      "dataset_id": "palmer_penguins_simplified",
+      "title": "Palmer Penguins (simplified penguins table)",
+      "source_url": "https://allisonhorst.github.io/palmerpenguins/",
+      "license": "CC0-1.0",
+      "download_date": "2026-12-11",
+      "raw_file": "data/raw/penguins.csv",
+      "raw_sha256": "f204db2c753b0937caac3cb35258562c14f073e4bbc76be24b4c51ce22767a93",
+      "processed_file": "data/processed/penguins.csv",
+      "processed_sha256": "2ab43189e0ea7dde681b2050881fa09c4963d4ac79f9d3d6fafb8a032d61d8e7",
+      "records": 344,
+      "columns": 9,
+      "config": "configs/datasets/penguins.json",
+      "citation": "Horst AM, Hill AP, Gorman KB (2020). palmerpenguins: Palmer Archipelago (Antarctica) penguin data. R package. doi:10.5281/zenodo.3960218",
+      "preparation": "append unique record_id column; keep original values including NA token; UTF-8 comma CSV"
+    },
+    {
+      "dataset_id": "uci_student_mat",
+      "title": "UCI Student Performance (student-mat.csv)",
+      "source_url": "https://archive.ics.uci.edu/dataset/320/student+performance",
+      "license": "CC-BY-4.0",
+      "download_date": "2026-12-11",
+      "raw_file": "data/raw/student-mat.csv",
+      "raw_sha256": "e47f9ee225e1ee6e69b7564e6dac7123e80b8486677fe111f351964cef5dec80",
+      "processed_file": "data/processed/student_mat.csv",
+      "processed_sha256": "7863291d9db2166684630c5a0efefa2e6aa7c2f85e4bdfe40db207ff519db390",
+      "records": 395,
+      "columns": 34,
+      "config": "configs/datasets/student_mat.json",
+      "citation": "P. Cortez and A. Silva. Using Data Mining to Predict Secondary School Student Performance. Proceedings of 5th FUBUTEC 2008, pp. 5-12, Porto, Portugal, April 2008.",
+      "preparation": "convert semicolon-separated source to UTF-8 comma CSV; append unique record_id column; values kept unchanged"
+    }
+  ],
+  "optional_not_included": [
+    {
+      "dataset_id": "uci_adult",
+      "title": "UCI Adult",
+      "source_url": "https://archive.ics.uci.edu/dataset/2/adult",
+      "note": "可选数据集，第一版未纳入演示入口，暂不入库。"
+    }
+  ]
+}
