@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import math
+from numbers import Real
+
+import numpy as np
 
 import pandas as pd
 
@@ -33,11 +36,19 @@ def _json_value(value):
     return str(value)
 
 
-def _finite_numeric(series: pd.Series) -> pd.Series:
+def _numeric_target(series: pd.Series) -> pd.Series:
+    """Normalize unavailable targets without changing the caller's table."""
     numeric = pd.to_numeric(series, errors="coerce")
-    return numeric.map(
-        lambda value: pd.notna(value) and math.isfinite(float(value))
-    )
+    return numeric.where(np.isfinite(numeric))
+
+
+def _finite_parameter(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _validate_scenario_config(
@@ -52,17 +63,21 @@ def _validate_scenario_config(
         raise ConfigurationError("raw_df 与 typed_df 的索引必须一致")
     if not raw_df.columns.equals(typed_df.columns):
         raise ConfigurationError("raw_df 与 typed_df 的列必须一致")
+    if not typed_df.index.is_unique or typed_df.index.hasnans:
+        raise ConfigurationError("row_id 必须唯一且非空")
+    if not typed_df.columns.is_unique or config.group_col == config.value_col:
+        raise ConfigurationError("列名必须唯一，分组列与目标列必须不同")
     if config.group_col not in typed_df or config.value_col not in typed_df:
         raise ConfigurationError("分组列或目标列不存在")
     if config.group_a == config.group_b:
         raise ConfigurationError("A/B 分组必须不同")
-    if not math.isfinite(float(config.iqr_multiplier)) or config.iqr_multiplier <= 0:
+    if not _finite_parameter(config.iqr_multiplier) or config.iqr_multiplier <= 0:
         raise ConfigurationError("IQR 倍数必须是有限正数")
     if isinstance(config.min_group_n, bool) or not isinstance(config.min_group_n, int):
         raise ConfigurationError("最小样本数必须为正整数")
     if config.min_group_n <= 0:
         raise ConfigurationError("最小样本数必须为正整数")
-    if not math.isfinite(float(config.zero_tolerance)) or config.zero_tolerance < 0:
+    if not _finite_parameter(config.zero_tolerance) or config.zero_tolerance < 0:
         raise ConfigurationError("方向容差必须是有限的非负数")
 
 
@@ -74,15 +89,13 @@ def run_scenario(
 ) -> ScenarioResult:
     _validate_scenario_config(raw_df, typed_df, config, scenario)
 
-    df = typed_df.copy(deep=True)
-    raw = raw_df.copy(deep=True)
+    df = typed_df
     audit: list[AuditStep] = []
 
     retained = df[config.group_col].isin([config.group_a, config.group_b])
     excluded = df.index[~retained].tolist()
     before = len(df)
     df = df.loc[retained].copy()
-    raw = raw.loc[retained].copy()
     audit.append(
         AuditStep(
             "retain_groups",
@@ -99,10 +112,9 @@ def run_scenario(
     scenario_id = scenario.id
     if scenario_id in ("S2", "S3"):
         before = len(df)
-        duplicate = raw.duplicated(keep="first")
+        duplicate = raw_df.loc[retained].duplicated(keep="first")
         removed = df.index[duplicate].tolist()
         df = df.loc[~duplicate].copy()
-        raw = raw.loc[~duplicate].copy()
         audit.append(
             AuditStep(
                 "drop_duplicate_rows",
@@ -118,7 +130,7 @@ def run_scenario(
 
     if scenario_id in ("S1", "S2"):
         before = len(df)
-        valid = _finite_numeric(df[config.value_col])
+        valid = _numeric_target(df[config.value_col]).notna()
         removed = df.index[~valid].tolist()
         df = df.loc[valid].copy()
         audit.append(
@@ -184,19 +196,22 @@ def run_scenario(
                     {
                         "q1": float(q1),
                         "q3": float(q3),
-                        "lower": float(lower),
-                        "upper": float(upper),
-                        "multiplier": config.iqr_multiplier,
+                        "lower": _json_value(lower),
+                        "upper": _json_value(upper),
+                        "multiplier": float(config.iqr_multiplier),
                     },
                 )
             )
 
     elif scenario_id == "S3":
-        values = pd.to_numeric(df[config.value_col], errors="coerce")
-        valid = _finite_numeric(df[config.value_col])
-        values = values.where(valid)
+        values = _numeric_target(df[config.value_col])
+        valid = values.notna()
         if values.notna().any():
             fill_value = float(values.median())
+            if not math.isfinite(fill_value):
+                ordered = values.dropna().sort_values()
+                mid = len(ordered) // 2
+                fill_value = float(ordered.iloc[mid - 1]) / 2 + float(ordered.iloc[mid]) / 2
             missing = ~valid
             changes = [
                 CellChange(
@@ -209,7 +224,11 @@ def run_scenario(
                 for row_id in df.index[missing]
             ]
             before = len(df)
-            df.loc[missing, config.value_col] = fill_value
+            if changes:
+                # Nullable integer columns cannot store a fractional median.
+                if not fill_value.is_integer() or not pd.api.types.is_integer_dtype(values):
+                    values = values.astype("Float64")
+                df[config.value_col] = values.fillna(fill_value)
             audit.append(
                 AuditStep(
                     "impute_median",

@@ -5,6 +5,7 @@ import math
 
 from .models import (
     ConfigurationError,
+    ScenarioId,
     ScenarioResult,
     SensitivitySummary,
 )
@@ -16,80 +17,58 @@ def summarize_sensitivity(
 ) -> SensitivitySummary:
     try:
         tolerance_value = float(tolerance)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ConfigurationError("tolerance 必须是有限的非负数") from exc
-    if not math.isfinite(tolerance_value) or tolerance_value < 0:
+    if isinstance(tolerance, bool) or not math.isfinite(tolerance_value) or tolerance_value < 0:
         raise ConfigurationError("tolerance 必须是有限的非负数")
 
-    ids = [result.scenario.id for result in results]
-    if len(ids) != len(set(ids)):
-        raise ConfigurationError("方案 ID 不得重复")
-
-    valid: list[ScenarioResult] = []
-    invalid: list[ScenarioResult] = []
+    seen: set[ScenarioId] = set()
+    differences: dict[ScenarioId, float] = {}
+    invalid: list[ScenarioId] = []
+    low_sample_ids: list[ScenarioId] = []
     for result in results:
-        difference = result.comparison.difference
+        sid = result.scenario.id
+        if sid in seen:
+            raise ConfigurationError("方案 ID 不得重复")
+        seen.add(sid)
+        comparison = result.comparison
         try:
-            is_finite = (
-                difference is not None
-                and math.isfinite(float(difference))
-            )
-        except (TypeError, ValueError):
-            is_finite = False
-        if result.comparison.status == "ok" and is_finite:
-            valid.append(result)
-        else:
-            invalid.append(result)
+            value = float(comparison.difference)
+        except (TypeError, ValueError, OverflowError):
+            invalid.append(sid)
+            continue
+        if comparison.status != "ok" or not math.isfinite(value):
+            invalid.append(sid)
+            continue
+        differences[sid] = value
+        if comparison.low_sample:
+            low_sample_ids.append(sid)
 
-    differences = [
-        float(result.comparison.difference)
-        for result in valid
-    ]
-    positive = any(value > tolerance_value for value in differences)
-    negative = any(value < -tolerance_value for value in differences)
+    positive = [sid for sid, value in differences.items() if value > tolerance_value]
+    negative = [sid for sid, value in differences.items() if value < -tolerance_value]
+    direction_reversed = bool(positive and negative)
+    reversed_ids: list[ScenarioId] = []
+    if "S0" in positive:
+        reversed_ids = negative
+    elif "S0" in negative:
+        reversed_ids = positive
 
-    baseline = next(
-        (result for result in valid if result.scenario.id == "S0"),
-        None,
-    )
-    reversed_ids: list[str] = []
-    if (
-        baseline is not None
-        and abs(float(baseline.comparison.difference)) > tolerance_value
-    ):
-        baseline_difference = float(baseline.comparison.difference)
-        for result in valid:
-            if result.scenario.id == "S0":
-                continue
-            difference = float(result.comparison.difference)
-            if (
-                baseline_difference > tolerance_value
-                and difference < -tolerance_value
-            ) or (
-                baseline_difference < -tolerance_value
-                and difference > tolerance_value
-            ):
-                reversed_ids.append(result.scenario.id)
-
-    low_sample_ids = [
-        result.scenario.id
-        for result in valid
-        if result.comparison.low_sample
-    ]
-    direction_reversed = positive and negative
-    message = (
-        "可计算方案的组间差异同时出现严格正负方向"
-        if direction_reversed
-        else "未观察到严格方向反转"
-    )
+    if not differences:
+        message = "没有可计算的方案，无法判断方向反转"
+    elif len(differences) == 1:
+        message = "仅有一个可计算方案，无法比较方案间的方向"
+    elif direction_reversed:
+        message = "可计算方案的组间差异同时出现严格正负方向"
+    else:
+        message = "未观察到严格方向反转"
 
     return SensitivitySummary(
-        calculable_ids=[result.scenario.id for result in valid],
-        incalculable_ids=[result.scenario.id for result in invalid],
+        calculable_ids=list(differences),
+        incalculable_ids=invalid,
         low_sample_ids=low_sample_ids,
         direction_reversed=direction_reversed,
         reversed_vs_baseline_ids=reversed_ids,
-        difference_min=min(differences) if differences else None,
-        difference_max=max(differences) if differences else None,
+        difference_min=min(differences.values(), default=None),
+        difference_max=max(differences.values(), default=None),
         message=message,
     )
