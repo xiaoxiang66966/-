@@ -1,0 +1,85 @@
+{
+  "dataset_id": "palmer_penguins_simplified",
+  "display_name": "Palmer Penguins（简化表）",
+  "source_label": "real",
+  "file": "data/processed/penguins.csv",
+  "description": "Palmer Archipelago 企鹅测量简化表，344 条记录、9 列（含 record_id），保留源数据中的真实缺失值（NA 由专属配置声明）。默认分析：比较雌雄两组体重（body_mass_g），按物种（species）分层。这是 palmerpenguins 的简化 penguins 表（8 个源字段），不是全部原始测量字段。",
+  "records": 344,
+  "columns": 9,
+  "csv_options": {
+    "encoding": "utf-8",
+    "missing_tokens": [
+      "NA"
+    ]
+  },
+  "schema": [
+    {
+      "name": "record_id",
+      "kind": "id"
+    },
+    {
+      "name": "species",
+      "kind": "categorical"
+    },
+    {
+      "name": "island",
+      "kind": "categorical"
+    },
+    {
+      "name": "bill_length_mm",
+      "kind": "numeric"
+    },
+    {
+      "name": "bill_depth_mm",
+      "kind": "numeric"
+    },
+    {
+      "name": "flipper_length_mm",
+      "kind": "numeric"
+    },
+    {
+      "name": "body_mass_g",
+      "kind": "numeric"
+    },
+    {
+      "name": "sex",
+      "kind": "categorical"
+    },
+    {
+      "name": "year",
+      "kind": "ignore"
+    }
+  ],
+  "analysis": {
+    "group_col": "sex",
+    "group_a": "male",
+    "group_b": "female",
+    "value_col": "body_mass_g",
+    "stratum_col": "species",
+    "iqr_multiplier": 1.5,
+    "min_group_n": 5,
+    "zero_tolerance": 1e-09
+  },
+  "source": {
+    "dataset": "Palmer Penguins (simplified penguins table)",
+    "url": "https://allisonhorst.github.io/palmerpenguins/",
+    "download_url": "https://raw.githubusercontent.com/allisonhorst/palmerpenguins/main/inst/extdata/penguins.csv",
+    "license": "CC0-1.0",
+    "version": "palmerpenguins simplified penguins table: 344 records, 8 source columns; supplied as local CSV, no explicit release/version label in the file",
+    "retrieved_date": "2026-12-26",
+    "retrieval_method": "local_user_supplied_file",
+    "raw_path": "data/raw/penguins.csv",
+    "raw_sha256": "f204db2c753b0937caac3cb35258562c14f073e4bbc76be24b4c51ce22767a93",
+    "raw_size_bytes": 15241,
+    "raw_archive_path": null,
+    "raw_archive_sha256": null,
+    "processed_path": "data/processed/penguins.csv",
+    "processed_sha256": "2ab43189e0ea7dde681b2050881fa09c4963d4ac79f9d3d6fafb8a032d61d8e7",
+    "processed_size_bytes": 16519,
+    "records": 344,
+    "columns": 9,
+    "citation": "Horst AM, Hill AP, Gorman KB (2020). palmerpenguins: Palmer Archipelago (Antarctica) penguin data. R package. doi:10.5281/zenodo.3960218",
+    "download_verified": false,
+    "note": "processed 文件 = 原始简化表追加唯一 record_id 列，未做任何清洗；NA 由 csv_options.missing_tokens 显式声明为缺失，不修改通用导入器默认行为。使用的是 palmerpenguins 的简化 penguins 表（8 个源字段），不是原始全量测量表；原始文件来自用户本地提供，未声称在线下载。"
+  }
+}

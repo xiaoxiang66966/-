@@ -1,0 +1,31 @@
+{
+  "dataset_id": "mini_student",
+  "display_name": "Mini Student fixture",
+  "source_label": "fixture",
+  "file": "tests/fixtures/injection/mini_clean.csv",
+  "description": "Small synthetic fixture for contamination generator tests (not real data).",
+  "csv_options": {
+    "encoding": "utf-8",
+    "missing_tokens": []
+  },
+  "schema": [
+    {"name": "record_id", "kind": "id"},
+    {"name": "school", "kind": "categorical"},
+    {"name": "address", "kind": "categorical"},
+    {"name": "G3", "kind": "numeric", "minimum": 0, "maximum": 20}
+  ],
+  "analysis": {
+    "group_col": "school",
+    "group_a": "GP",
+    "group_b": "MS",
+    "value_col": "G3",
+    "stratum_col": "address",
+    "iqr_multiplier": 1.5,
+    "min_group_n": 2,
+    "zero_tolerance": 1e-09
+  },
+  "source": {
+    "dataset": "mini_student synthetic fixture",
+    "note": "Local synthetic test fixture; not real data."
+  }
+}

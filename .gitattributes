@@ -1,0 +1,6 @@
+* text=auto eol=lf
+
+# Data artefacts are hashed byte-for-byte in sources.json.  Never let Git
+# rewrite their line endings on checkout or commit.
+*.csv -text
+*.zip -text

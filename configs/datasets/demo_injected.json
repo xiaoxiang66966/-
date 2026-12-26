@@ -1,0 +1,42 @@
+{
+  "dataset_id": "demo_injected_synthetic",
+  "display_name": "演示：人工污染副本（合成）",
+  "source_label": "injected",
+  "file": "data/demo/injected.csv",
+  "description": "由干净合成演示数据人工注入缺失、完全重复行和非法数值字符串得到的教学副本；不是自然发现，也不是真实采集数据。显式把 record_id 标为 id，以便展示被复制的 record_id 所触发的主键重复检查（通用推断在 ID 不再唯一时会保守地建议 categorical，用户可在页面修改后点击应用字段配置）。",
+  "records": 92,
+  "columns": 4,
+  "csv_options": {
+    "encoding": "utf-8",
+    "missing_tokens": []
+  },
+  "schema": [
+    {"name": "record_id", "kind": "id"},
+    {"name": "group", "kind": "categorical"},
+    {"name": "site", "kind": "categorical"},
+    {"name": "score", "kind": "numeric"}
+  ],
+  "analysis": {
+    "group_col": "group",
+    "group_a": "A",
+    "group_b": "B",
+    "value_col": "score",
+    "stratum_col": "site",
+    "iqr_multiplier": 1.5,
+    "min_group_n": 5,
+    "zero_tolerance": 1e-09
+  },
+  "source": {
+    "dataset": "DataPrism synthetic demo (injected.csv)",
+    "url": null,
+    "license": "MIT (project-generated synthetic data; no third-party records)",
+    "retrieved_date": null,
+    "retrieval_method": "generated_locally",
+    "raw_path": null,
+    "raw_sha256": null,
+    "processed_sha256": "6553283e8a2c95ee82b3fb4bff5dfcc61e5dd9a61bded384303f0a8b09a8f910",
+    "source_clean_sha256": "2c383b94ee1db6700b6cab02e6639132a0ebccc9ba766c1c5dc35e8e555b940c",
+    "citation": "DataPrism course project, scripts/generate_demo_data.py (seed=42); synthetic teaching data, not real observations.",
+    "note": "人工污染副本：由 scripts/generate_demo_data.py 以固定种子 42 生成；详细注入操作与最终期望 row_id 集合见 data/demo/injected_truth.json。不得表述为自然发现或真实数据问题。"
+  }
+}

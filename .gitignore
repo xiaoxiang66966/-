@@ -218,3 +218,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# DataPrism local run outputs (generated deliverables such as data/demo,
+# data/injected, data/processed and evaluation/ are intentionally tracked)
+outputs/
+.build-check/
+
+# The evaluation run log is kept as execution evidence alongside run_metadata.
+!evaluation/run_evaluation.log

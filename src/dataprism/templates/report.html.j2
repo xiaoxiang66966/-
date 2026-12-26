@@ -1,0 +1,925 @@
+{#
+  DataPrism offline HTML report template (member E).
+
+  Autoescape is ON for the whole environment.  Uploaded text is only ever
+  emitted through ordinary {{ ... }} expressions (HTML-escaped).  The only
+  trusted markup is:
+    * plotly_js        -- Plotly.js read from the installed plotly package;
+    * chart_init_js    -- static initialisation script written by reporting.py;
+    * chart.payload | tojson -- chart JSON escaped by Jinja's htmlsafe tojson.
+  No uploaded string is ever marked safe.
+#}
+{% macro comparison_table(comp) %}
+<div class="table-scroll">
+  <table class="data-table stats-table">
+    <thead>
+      <tr>
+        <th scope="col">组</th>
+        <th scope="col">标签</th>
+        <th scope="col" class="num">总记录数</th>
+        <th scope="col" class="num">有效样本 n</th>
+        <th scope="col" class="num">均值</th>
+        <th scope="col" class="num">中位数</th>
+        <th scope="col" class="num">标准差（ddof=1）</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <th scope="row"><span class="group-dot group-dot-a" aria-hidden="true"></span>A 组</th>
+        <td class="wrap">{{ comp.a.label }}</td>
+        <td class="num">{{ comp.a.total_rows }}</td>
+        <td class="num">{{ comp.a.valid_n }}</td>
+        <td class="num">{{ comp.a.mean_text }}</td>
+        <td class="num">{{ comp.a.median_text }}</td>
+        <td class="num">{{ comp.a.std_text }}</td>
+      </tr>
+      <tr>
+        <th scope="row"><span class="group-dot group-dot-b" aria-hidden="true"></span>B 组</th>
+        <td class="wrap">{{ comp.b.label }}</td>
+        <td class="num">{{ comp.b.total_rows }}</td>
+        <td class="num">{{ comp.b.valid_n }}</td>
+        <td class="num">{{ comp.b.mean_text }}</td>
+        <td class="num">{{ comp.b.median_text }}</td>
+        <td class="num">{{ comp.b.std_text }}</td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+<div class="stat-strip">
+  <div class="stat-strip-item">
+    <span class="strip-label">均值差（A − B）</span>
+    <strong class="strip-value">{{ comp.difference_text }}</strong>
+  </div>
+  <div class="stat-strip-item">
+    <span class="strip-label">方向</span>
+    <strong class="strip-value">{{ comp.direction_label }}</strong>
+  </div>
+  <div class="stat-strip-item">
+    <span class="strip-label">低样本提示</span>
+    <strong class="strip-value">{{ comp.low_sample_text }}</strong>
+  </div>
+  <div class="stat-strip-item">
+    <span class="strip-label">状态</span>
+    <strong class="strip-value"><span class="badge badge-{{ comp.status_css }}">{{ comp.status_label }}</span></strong>
+  </div>
+</div>
+{% endmacro %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="DataPrism {{ report.meta.project_version }}">
+  <title>DataPrism 分析报告 — {{ report.meta.filename }}</title>
+  <style>
+    :root {
+      --bg: #edf1f4;
+      --surface: #ffffff;
+      --surface-soft: #f7f9fb;
+      --ink: #1b2733;
+      --muted: #566878;
+      --line: #d8e0e7;
+      --accent: #155e75;
+      --accent-soft: #e0f2f7;
+      --ok: #1f6b45;
+      --ok-bg: #e2f3e9;
+      --warn: #8a5a00;
+      --warn-bg: #fdf1cf;
+      --bad: #982b2b;
+      --bad-bg: #fbe7e7;
+      --info: #274f7a;
+      --info-bg: #e6eff9;
+      --radius: 14px;
+      --shadow: 0 1px 2px rgba(20, 35, 50, 0.05), 0 10px 28px rgba(20, 35, 50, 0.06);
+      --mono: ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", "Liberation Mono", Menlo, monospace;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Hiragino Sans GB", sans-serif;
+      font-size: 15px;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); }
+    .container { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
+    .hero {
+      background: linear-gradient(135deg, #0f3d4c 0%, #155e75 55%, #1d7d8c 100%);
+      color: #f2fbfd;
+      padding: 46px 0 38px;
+      border-bottom: 4px solid #0c2f3b;
+    }
+    .eyebrow {
+      margin: 0 0 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: #a9dce8;
+    }
+    .hero h1 { margin: 0 0 8px; font-size: clamp(2rem, 4vw, 2.7rem); letter-spacing: 0.02em; }
+    .lede { margin: 0 0 26px; color: #d3eff6; font-size: 1.02rem; }
+    .hero-meta {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin: 0;
+    }
+    .hero-meta > div {
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.17);
+      border-radius: 10px;
+      padding: 11px 14px;
+      min-width: 0;
+    }
+    .hero-meta dt { font-size: 0.72rem; letter-spacing: 0.06em; color: #b8e4ee; margin-bottom: 2px; }
+    .hero-meta dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+    .toc {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 22px 0 0;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      box-shadow: 0 2px 8px rgba(20, 35, 50, 0.04);
+    }
+    .toc strong { font-size: 0.78rem; color: var(--muted); letter-spacing: 0.08em; padding: 4px 6px 4px 2px; }
+    .toc a {
+      text-decoration: none;
+      font-size: 0.86rem;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 3px 11px;
+      border-radius: 999px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .toc a:hover { background: #c9e8f0; }
+    main { padding: 22px 0 8px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 26px 28px 24px;
+      margin: 0 0 22px;
+    }
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      margin: 0 0 16px;
+      padding-bottom: 11px;
+      border-bottom: 1px solid var(--line);
+    }
+    .step {
+      flex: none;
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border-radius: 7px;
+      padding: 3px 8px;
+      letter-spacing: 0.04em;
+    }
+    h2 { margin: 0; font-size: 1.4rem; letter-spacing: 0.01em; }
+    h3 { margin: 22px 0 9px; font-size: 1.03rem; color: #223c4c; }
+    h3:first-of-type { margin-top: 6px; }
+    h4 { margin: 20px 0 8px; font-size: 0.95rem; color: #2d4a5b; }
+    p { margin: 8px 0; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.86em;
+      background: #eef3f6;
+      border: 1px solid #dde6ec;
+      border-radius: 5px;
+      padding: 1px 5px;
+      overflow-wrap: anywhere;
+    }
+    .sha { display: inline-block; word-break: break-all; line-height: 1.55; }
+    .hint { color: var(--muted); font-size: 0.86rem; line-height: 1.6; }
+    .muted { color: var(--muted); }
+    .wrap { overflow-wrap: anywhere; word-break: break-word; }
+    .kv-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 9px 16px;
+      margin: 8px 0 4px;
+    }
+    .kv-grid > div {
+      border: 1px solid #e3e9ee;
+      background: var(--surface-soft);
+      border-radius: 9px;
+      padding: 8px 12px;
+      min-width: 0;
+    }
+    .kv-grid > div.full { grid-column: 1 / -1; }
+    .kv-grid dt { font-size: 0.74rem; color: var(--muted); letter-spacing: 0.02em; margin-bottom: 1px; }
+    .kv-grid dd { margin: 0; font-weight: 550; overflow-wrap: anywhere; }
+    .table-scroll { width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; margin: 8px 0 6px; }
+    .data-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; background: var(--surface); }
+    .data-table th, .data-table td { padding: 8px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid #e8edf1; }
+    .data-table thead th { background: #f1f5f8; color: #334c5d; font-weight: 650; white-space: nowrap; font-size: 0.8rem; }
+    .data-table tbody tr:last-child > * { border-bottom: 0; }
+    .data-table tbody tr:nth-child(even) > * { background: #fbfcfd; }
+    .data-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .data-table th[scope="row"] { font-weight: 650; white-space: nowrap; }
+    .data-table td.empty { padding: 16px 12px; color: var(--muted); text-align: center; }
+    .stats-table { min-width: 640px; }
+    .stat-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      margin: 9px 0 4px;
+    }
+    .stat-strip-item {
+      border: 1px solid #dfe7ed;
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      padding: 7px 11px;
+      background: var(--surface-soft);
+      min-width: 0;
+    }
+    .strip-label { display: block; font-size: 0.72rem; color: var(--muted); }
+    .strip-value { display: block; font-size: 0.95rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+    .badge {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      line-height: 1.55;
+      white-space: normal;
+      border: 1px solid transparent;
+      vertical-align: 1px;
+    }
+    .badge-ok { color: var(--ok); background: var(--ok-bg); border-color: #bfe2cd; }
+    .badge-bad { color: var(--bad); background: var(--bad-bg); border-color: #efc3c3; }
+    .badge-warn { color: var(--warn); background: var(--warn-bg); border-color: #ecd58e; }
+    .badge-info { color: var(--info); background: var(--info-bg); border-color: #c3d7ed; }
+    .badge-skip { color: #5a6672; background: #edf1f4; border-color: #d4dde4; }
+    .badge-neutral { color: #44576a; background: #eef3f6; border-color: #d4dde4; }
+    .stat-cards {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+      margin: 4px 0 12px;
+    }
+    .stat-card {
+      border: 1px solid #dfe7ed;
+      background: var(--surface-soft);
+      border-radius: 10px;
+      padding: 11px 12px;
+      min-width: 0;
+    }
+    .stat-card .value { display: block; font-size: 1.55rem; font-weight: 720; line-height: 1.25; font-variant-numeric: tabular-nums; }
+    .stat-card .label { display: block; font-size: 0.76rem; color: var(--muted); margin-top: 2px; }
+    .stat-card.sev-error .value { color: var(--bad); }
+    .stat-card.sev-warning .value { color: var(--warn); }
+    .stat-card.sev-info .value { color: var(--info); }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.8rem;
+      color: #324b5c;
+      background: #f0f4f7;
+      border: 1px solid #dbe4eb;
+      border-radius: 999px;
+      padding: 2px 10px;
+    }
+    .chip b { font-variant-numeric: tabular-nums; color: var(--accent); }
+    .rule-id { font-weight: 650; }
+    .tag { display: inline-block; font-size: 0.7rem; padding: 1px 7px; border-radius: 5px; margin-left: 4px; }
+    .tag-muted { background: #edf1f4; color: #5a6672; border: 1px solid #d4dde4; }
+    .meta-line { font-size: 0.8rem; color: var(--muted); margin-top: 3px; }
+    details.params { margin-top: 5px; }
+    details.params summary { cursor: pointer; color: var(--accent); font-size: 0.8rem; font-weight: 600; }
+    details.params pre {
+      margin: 5px 0 2px;
+      padding: 8px 10px;
+      background: #f3f6f8;
+      border: 1px solid #e0e7ec;
+      border-radius: 7px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      max-height: 260px;
+      overflow: auto;
+    }
+    .notice {
+      border: 1px dashed #c8d6df;
+      background: #f7fafc;
+      border-radius: 10px;
+      padding: 11px 14px;
+      color: #465b6b;
+      font-size: 0.9rem;
+      margin: 10px 0;
+    }
+    .notice-bad { border-color: #ecc3c3; background: var(--bad-bg); color: #772828; }
+    .callout {
+      border: 1px solid #c8dce6;
+      border-left: 4px solid var(--accent);
+      border-radius: 10px;
+      padding: 11px 15px;
+      margin: 8px 0 14px;
+      background: #f3fafc;
+    }
+    .callout p { margin: 4px 0 0; }
+    .callout.alert { border-color: #ebc576; border-left-color: #b45f06; background: #fff8e6; }
+    .callout.alert strong { color: #7a4900; }
+    .callout.neutral { border-left-color: #6a8190; background: #f6f9fb; }
+    .scenario-card {
+      border: 1px solid #d9e3ea;
+      border-radius: 12px;
+      padding: 16px 18px 14px;
+      margin: 14px 0 18px;
+      background: #fcfdfe;
+    }
+    .scenario-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .scenario-head h3 { margin: 0; font-size: 1.08rem; }
+    .sid {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      font-weight: 700;
+      background: #143d4b;
+      color: #eafcff;
+      border-radius: 6px;
+      padding: 2px 8px;
+      margin-right: 4px;
+    }
+    .scenario-head .spacer { flex: 1 1 auto; }
+    .chart-card {
+      border: 1px solid #dbe4eb;
+      border-radius: 12px;
+      background: var(--surface);
+      padding: 13px 14px 10px;
+      margin: 0 0 16px;
+    }
+    .chart-card figcaption { margin: 0 2px 7px; }
+    .chart-card figcaption strong { display: block; font-size: 0.98rem; }
+    .chart-card figcaption span { display: block; font-size: 0.79rem; color: var(--muted); }
+    .plotly-chart { width: 100%; min-height: 320px; }
+    .chart-unavailable {
+      border: 1px dashed #c8d6df;
+      border-radius: 9px;
+      padding: 22px 14px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.88rem;
+      background: #f8fafc;
+    }
+    .notes { margin: 6px 0 4px; padding-left: 22px; }
+    .notes li { margin: 6px 0; }
+    .notes li::marker { color: var(--accent); font-weight: 700; }
+    .two-col { display: grid; grid-template-columns: 1.15fr 1fr; gap: 22px; }
+    .footer { padding: 6px 0 34px; color: var(--muted); font-size: 0.8rem; text-align: center; }
+    .footer p { margin: 3px 0; }
+    .subtle-divider { height: 1px; background: var(--line); margin: 18px 0 4px; }
+    @media (max-width: 900px) {
+      .hero-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .stat-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .stat-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .two-col { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 620px) {
+      .container { width: calc(100% - 22px); }
+      .card { padding: 18px 15px 16px; }
+      .hero { padding: 30px 0 24px; }
+      .kv-grid { grid-template-columns: 1fr; }
+      .stat-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media print {
+      body { background: #ffffff; font-size: 11pt; }
+      .toc { display: none; }
+      .card, .scenario-card, .chart-card { box-shadow: none; break-inside: avoid; }
+      .card { border-color: #c9d2d9; }
+      .hero { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      a { color: inherit; text-decoration: none; }
+      details.params { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="container">
+      <p class="eyebrow">DataPrism · 数据集体检与偏差实验室</p>
+      <h1>分析报告</h1>
+      <p class="lede">同一份数据，采用不同的合理处理方式，结论是否仍然成立？本报告仅提供描述性统计与可追溯的处理记录。</p>
+      <dl class="hero-meta">
+        <div>
+          <dt>项目版本</dt>
+          <dd>{{ report.meta.project_version }}</dd>
+        </div>
+        <div>
+          <dt>生成时间（UTC）</dt>
+          <dd><time datetime="{{ report.meta.generated_at }}">{{ report.meta.generated_at }}</time></dd>
+        </div>
+        <div>
+          <dt>输入文件</dt>
+          <dd class="wrap">{{ report.meta.filename }}</dd>
+        </div>
+        <div>
+          <dt>文件规模</dt>
+          <dd>{{ report.meta.raw_row_count }} 行 × {{ report.meta.raw_column_count }} 列</dd>
+        </div>
+      </dl>
+    </div>
+  </header>
+
+  <div class="container">
+    <nav class="toc" aria-label="报告目录">
+      <strong>目录</strong>
+      <a href="#input">输入与配置</a>
+      <a href="#quality">数据质量摘要</a>
+      <a href="#charts">图表</a>
+      <a href="#scenarios">方案处理与统计</a>
+      <a href="#sensitivity">敏感性</a>
+      <a href="#stratified">分层结果</a>
+      <a href="#methods">方法与限制</a>
+    </nav>
+  </div>
+
+  <main class="container">
+    <section id="input" class="card">
+      <div class="section-head">
+        <span class="step">01</span>
+        <h2>输入与配置</h2>
+      </div>
+
+      <h3>文件指纹、规模与来源</h3>
+      <dl class="kv-grid">
+        <div class="full">
+          <dt>文件 SHA-256（基于原始上传字节）</dt>
+          <dd><code class="sha">{{ report.meta.file_sha256 }}</code></dd>
+        </div>
+        <div>
+          <dt>文件名</dt>
+          <dd class="wrap">{{ report.meta.filename }}</dd>
+        </div>
+        <div>
+          <dt>原始记录数 / 字段数</dt>
+          <dd>{{ report.meta.raw_row_count }} 行 × {{ report.meta.raw_column_count }} 列</dd>
+        </div>
+        <div class="full">
+          <dt>数据来源标签</dt>
+          <dd>{{ report.source_note }}</dd>
+        </div>
+      </dl>
+
+      <h3>CSV 导入选项</h3>
+      <dl class="kv-grid">
+        <div>
+          <dt>编码</dt>
+          <dd>{{ report.csv_options.encoding_text }}</dd>
+        </div>
+        <div>
+          <dt>额外缺失标记</dt>
+          <dd>{{ report.csv_options.missing_tokens_text }}</dd>
+        </div>
+        <div>
+          <dt>文件大小上限</dt>
+          <dd>{{ report.csv_options.max_bytes_text }}</dd>
+        </div>
+        <div>
+          <dt>行数上限 / 列数上限</dt>
+          <dd>{{ report.csv_options.max_rows_text }} 行 / {{ report.csv_options.max_columns_text }} 列</dd>
+        </div>
+      </dl>
+
+      <h3>分析配置摘要</h3>
+      <dl class="kv-grid">
+        <div>
+          <dt>分组字段 <code>group_col</code></dt>
+          <dd>{{ report.config.group_col }}</dd>
+        </div>
+        <div>
+          <dt>目标数值字段 <code>value_col</code></dt>
+          <dd>{{ report.config.value_col }}</dd>
+        </div>
+        <div>
+          <dt>A 组标签 <code>group_a</code></dt>
+          <dd class="wrap">{{ report.config.group_a }}</dd>
+        </div>
+        <div>
+          <dt>B 组标签 <code>group_b</code></dt>
+          <dd class="wrap">{{ report.config.group_b }}</dd>
+        </div>
+        <div>
+          <dt>分层字段 <code>stratum_col</code></dt>
+          <dd class="wrap">{{ report.config.stratum_col_text }}</dd>
+        </div>
+        <div>
+          <dt>IQR 倍数 <code>iqr_multiplier</code></dt>
+          <dd>{{ report.config.iqr_multiplier_text }}</dd>
+        </div>
+        <div>
+          <dt>最小样本量 <code>min_group_n</code></dt>
+          <dd>{{ report.config.min_group_n }}</dd>
+        </div>
+        <div>
+          <dt>零值容差 <code>zero_tolerance</code></dt>
+          <dd>{{ report.config.zero_tolerance_text }}</dd>
+        </div>
+      </dl>
+
+      <h3>字段配置</h3>
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">字段名</th>
+              <th scope="col">类型</th>
+              <th scope="col" class="num">最小值 minimum</th>
+              <th scope="col" class="num">最大值 maximum</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in report.schema_rows %}
+            <tr>
+              <td class="wrap"><strong>{{ row.name }}</strong></td>
+              <td>{{ row.kind_label }} <span class="muted">（{{ row.kind }}）</span></td>
+              <td class="num">{{ row.minimum_text }}</td>
+              <td class="num">{{ row.maximum_text }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="4" class="empty">未提供字段配置。</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="quality" class="card">
+      <div class="section-head">
+        <span class="step">02</span>
+        <h2>数据质量摘要</h2>
+      </div>
+
+      <div class="stat-cards">
+        <div class="stat-card">
+          <span class="value">{{ report.quality.issue_count }}</span>
+          <span class="label">质量记录数</span>
+        </div>
+        <div class="stat-card">
+          <span class="value">{{ report.quality.rule_count }}</span>
+          <span class="label">覆盖规则数</span>
+        </div>
+        <div class="stat-card sev-error">
+          <span class="value">{{ report.quality.error_count }}</span>
+          <span class="label">错误 error</span>
+        </div>
+        <div class="stat-card sev-warning">
+          <span class="value">{{ report.quality.warning_count }}</span>
+          <span class="label">警告 warning</span>
+        </div>
+        <div class="stat-card sev-info">
+          <span class="value">{{ report.quality.info_count }}</span>
+          <span class="label">提示 info</span>
+        </div>
+      </div>
+
+      <p class="hint">比例 = count / denominator。分母为 0 时显示“不可计算”，不写成 0% 或 100%。未命中质量规则不等于数据完全可靠；IQR 候选异常不是错误真值。默认不列出逐行 row_id。</p>
+
+      {% if report.quality.rule_overview %}
+      <div class="chips" aria-label="规则命中概览">
+        {% for rule in report.quality.rule_overview %}
+        <span class="chip">{{ rule.label }} <b>{{ rule.issue_count }}</b></span>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <div class="table-scroll">
+        <table class="data-table issues-table">
+          <thead>
+            <tr>
+              <th scope="col">规则</th>
+              <th scope="col">字段</th>
+              <th scope="col">级别</th>
+              <th scope="col" class="num">计数 count</th>
+              <th scope="col" class="num">分母 denominator</th>
+              <th scope="col" class="num">比例</th>
+              <th scope="col">说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for issue in report.issues %}
+            <tr>
+              <td>
+                <span class="rule-id">{{ issue.rule_label }}</span><br>
+                <code>{{ issue.rule_id }}</code>
+                {% if issue.skipped %}<span class="tag tag-muted">跳过</span>{% endif %}
+              </td>
+              <td class="wrap">{{ issue.column_text }}</td>
+              <td><span class="badge badge-{{ issue.severity_css }}">{{ issue.severity_label }}</span></td>
+              <td class="num">{{ issue.count }}</td>
+              <td class="num">{{ issue.denominator }}</td>
+              <td class="num">{{ issue.ratio_text }}</td>
+              <td class="wrap">
+                <div>{{ issue.message }}</div>
+                {% if issue.skip_reason_text %}
+                <div class="meta-line">跳过原因：{{ issue.skip_reason_text }}</div>
+                {% endif %}
+                {% if issue.has_parameters %}
+                <details class="params">
+                  <summary>查看参数</summary>
+                  <pre>{{ issue.parameters_text }}</pre>
+                </details>
+                {% endif %}
+              </td>
+            </tr>
+            {% else %}
+            <tr>
+              <td colspan="7" class="empty">本次未返回质量问题记录。未发现问题不等于数据完全可靠，请结合已执行的规则与配置解读。</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="hint">如需逐行定位记录，请导出 JSON 并显式开启“逐行审计明细”（include_row_audit=True）；该模式可能包含原始内容，请谨慎分享。</p>
+    </section>
+
+    <section id="charts" class="card">
+      <div class="section-head">
+        <span class="step">03</span>
+        <h2>图表</h2>
+      </div>
+      <p class="hint">图表随报告离线内嵌，不加载外部脚本或 CDN；图中仅呈现描述性结果，不绘制置信区间，不表示统计显著性。</p>
+      {% if report.charts %}
+        {% for chart in report.charts %}
+        <figure class="chart-card" id="figure-{{ chart.index }}">
+          <figcaption>
+            <strong>{{ chart.title }}</strong>
+            <span>{{ chart.note }}</span>
+          </figcaption>
+          {% if chart.payload %}
+          <div class="plotly-chart" id="dataprism-chart-{{ chart.index }}" role="img" aria-label="{{ chart.title }}"></div>
+          <script type="application/json" class="dataprism-chart-data" data-target="dataprism-chart-{{ chart.index }}">{{ chart.payload | tojson }}</script>
+          {% else %}
+          <div class="chart-unavailable" role="status">{{ chart.error }}</div>
+          {% endif %}
+        </figure>
+        {% endfor %}
+      {% else %}
+      <p class="notice">本次报告未附带图表（charts 为空或图表尚未生成）；下方表格与统计结果仍然完整。</p>
+      {% endif %}
+    </section>
+
+    <section id="scenarios" class="card">
+      <div class="section-head">
+        <span class="step">04</span>
+        <h2>方案处理与统计</h2>
+      </div>
+      <p class="hint">每个方案都从同一份 typed_df 独立开始，互不污染。S0 与 S1 的有效目标均值通常相同，这是正确结果：二者差别在于处理后的行数与有效样本数。低样本方案仍展示描述性统计；不可计算方案不填造数值。</p>
+
+      {% for scenario in report.scenarios %}
+      <article class="scenario-card" id="scenario-{{ scenario.id }}">
+        <header class="scenario-head">
+          <h3><span class="sid">{{ scenario.id }}</span>{{ scenario.name }}</h3>
+          <span class="spacer"></span>
+          <span class="badge badge-{{ scenario.comparison.status_css }}">{{ scenario.comparison.status_label }}</span>
+          {% if scenario.comparison.low_sample %}<span class="badge badge-warn">低样本提示</span>{% endif %}
+        </header>
+
+        {% if scenario.comparison.has_reason %}
+        <p class="notice notice-bad"><strong>不可计算原因：</strong>{{ scenario.comparison.reason_text }}</p>
+        {% endif %}
+
+        {{ comparison_table(scenario.comparison) }}
+
+        <h4>操作审计</h4>
+        {% if scenario.has_audit %}
+        <div class="table-scroll">
+          <table class="data-table audit-table">
+            <thead>
+              <tr>
+                <th scope="col">操作</th>
+                <th scope="col">状态</th>
+                <th scope="col" class="num">前行数</th>
+                <th scope="col" class="num">后行数</th>
+                <th scope="col" class="num">删除数</th>
+                <th scope="col" class="num">修改数</th>
+                <th scope="col">参数</th>
+                <th scope="col">说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for step in scenario.audit %}
+              <tr>
+                <td>
+                  <code>{{ step.operation }}</code>
+                  {% if step.operation_label %}<br><span class="op-label">{{ step.operation_label }}</span>{% endif %}
+                </td>
+                <td><span class="badge badge-{{ step.status_css }}">{{ step.status_label }}</span></td>
+                <td class="num">{{ step.rows_before }}</td>
+                <td class="num">{{ step.rows_after }}</td>
+                <td class="num">{{ step.removed_count }}</td>
+                <td class="num">{{ step.change_count }}</td>
+                <td class="wrap">
+                  {% if step.has_parameters %}
+                  <details class="params">
+                    <summary>查看参数</summary>
+                    <pre>{{ step.parameters_text }}</pre>
+                  </details>
+                  {% else %}
+                  <span class="muted">—</span>
+                  {% endif %}
+                </td>
+                <td class="wrap">{{ step.message }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="hint">删除数 = 该步骤删除的行记录条数；修改数 = 该步骤的单元格修改条数。合计：删除 {{ scenario.removed_total }} 条、修改 {{ scenario.changed_total }} 条。HTML 报告默认不展示逐行 row_id 或单元格修改明细。</p>
+        {% else %}
+        <p class="notice">该方案没有操作审计记录。</p>
+        {% endif %}
+      </article>
+      {% else %}
+      <p class="notice">未运行任何处理方案。</p>
+      {% endfor %}
+    </section>
+
+    <section id="sensitivity" class="card">
+      <div class="section-head">
+        <span class="step">05</span>
+        <h2>结论敏感性</h2>
+      </div>
+      <div class="callout {% if report.sensitivity.direction_reversed %}alert{% else %}neutral{% endif %}">
+        <strong>方向反转：{{ report.sensitivity.direction_reversed_text }}</strong>
+        <p>{{ report.sensitivity.message }}</p>
+      </div>
+      <dl class="kv-grid">
+        <div>
+          <dt>可计算方案</dt>
+          <dd>{{ report.sensitivity.calculable_ids_text }}</dd>
+        </div>
+        <div>
+          <dt>不可计算方案</dt>
+          <dd>{{ report.sensitivity.incalculable_ids_text }}</dd>
+        </div>
+        <div>
+          <dt>低样本方案</dt>
+          <dd>{{ report.sensitivity.low_sample_ids_text }}</dd>
+        </div>
+        <div>
+          <dt>相对基准（S0）方向相反的方案</dt>
+          <dd>{{ report.sensitivity.reversed_vs_baseline_ids_text }}</dd>
+        </div>
+        <div>
+          <dt>可计算方案均值差范围（最小 ～ 最大）</dt>
+          <dd>{{ report.sensitivity.difference_range_text }}</dd>
+        </div>
+        <div>
+          <dt>覆盖范围</dt>
+          <dd>仅覆盖本次已运行的方案</dd>
+        </div>
+      </dl>
+      <p class="hint">方向反转只表示可计算方案中同时出现严格正差与严格负差；相对基准反转仅在 S0 可计算且差值不接近零时列出。不使用百分比变化作为默认指标，以避免基准接近零造成误导。</p>
+    </section>
+
+    <section id="stratified" class="card">
+      <div class="section-head">
+        <span class="step">06</span>
+        <h2>分层结果</h2>
+      </div>
+      {% if report.stratified %}
+      {% set st = report.stratified %}
+      <div class="callout {{ st.reversal_css }}">
+        <strong>完整方向反转：{{ st.complete_reversal_text }}</strong>
+        <p>{{ st.message }}</p>
+      </div>
+      <dl class="kv-grid">
+        <div>
+          <dt>分层方案</dt>
+          <dd>{{ st.scenario_id }} {{ st.scenario_name }}</dd>
+        </div>
+        <div>
+          <dt>分层字段</dt>
+          <dd class="wrap">{{ st.stratum_col }}</dd>
+        </div>
+        <div>
+          <dt>因分层字段缺失而排除的记录数</dt>
+          <dd>{{ st.excluded_missing_count }} 条</dd>
+        </div>
+        <div>
+          <dt>不可比较层 / 低样本层</dt>
+          <dd>{{ st.incomparable_labels_text }} / {{ st.low_sample_labels_text }}</dd>
+        </div>
+      </dl>
+
+      <h3>① 方案全部记录的总体比较</h3>
+      {{ comparison_table(st.overall) }}
+
+      <h3>② 仅分层字段非缺失记录的匹配总体比较</h3>
+      {{ comparison_table(st.matched_overall) }}
+
+      <h3>③ 各层比较与 A/B 层级构成</h3>
+      {% if st.has_strata %}
+      <div class="table-scroll">
+        <table class="data-table strata-table">
+          <thead>
+            <tr>
+              <th scope="col">层</th>
+              <th scope="col">状态</th>
+              <th scope="col" class="num">A 有效 n</th>
+              <th scope="col" class="num">B 有效 n</th>
+              <th scope="col" class="num">A 均值</th>
+              <th scope="col" class="num">B 均值</th>
+              <th scope="col" class="num">均值差 A − B</th>
+              <th scope="col">方向</th>
+              <th scope="col">低样本</th>
+              <th scope="col" class="num">A 层内占比</th>
+              <th scope="col" class="num">B 层内占比</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for stratum in st.strata %}
+            <tr>
+              <td class="wrap"><strong>{{ stratum.label }}</strong></td>
+              <td><span class="badge badge-{{ stratum.status_css }}">{{ stratum.comparison.status_label }}</span></td>
+              <td class="num">{{ stratum.comparison.a.valid_n }}</td>
+              <td class="num">{{ stratum.comparison.b.valid_n }}</td>
+              <td class="num">{{ stratum.comparison.a.mean_text }}</td>
+              <td class="num">{{ stratum.comparison.b.mean_text }}</td>
+              <td class="num">{{ stratum.comparison.difference_text }}</td>
+              <td>{{ stratum.comparison.direction_label }}</td>
+              <td>{% if stratum.low_sample %}是{% else %}否{% endif %}</td>
+              <td class="num">{{ stratum.a_share_text }}</td>
+              <td class="num">{{ stratum.b_share_text }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="hint">层内占比 = 该层某组有效目标样本数 / 匹配总体中该组有效目标样本数；分母为 0 时显示“不可计算”。完整方向反转只比较②与③，不混用①的样本范围；不可比较层、低样本层和零差层均不触发完整反转。任何分层提示均不作因果解释。</p>
+      {% else %}
+      <p class="notice">没有可用于分层比较的观察层。</p>
+      {% endif %}
+      {% else %}
+      <p class="notice">本次未生成分层结果（未设置分层字段或未运行分层分析）。</p>
+      {% endif %}
+    </section>
+
+    <section id="methods" class="card">
+      <div class="section-head">
+        <span class="step">07</span>
+        <h2>方法、限制与审计说明</h2>
+      </div>
+      <div class="two-col">
+        <div>
+          <h3>方法与口径</h3>
+          <ol class="notes">
+            {% for item in report.methods %}
+            <li>{{ item }}</li>
+            {% endfor %}
+          </ol>
+        </div>
+        <div>
+          <h3>已知限制</h3>
+          <ul class="notes">
+            {% for item in report.limitations %}
+            <li>{{ item }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+      </div>
+
+      <div class="subtle-divider"></div>
+      <h3>离线、隐私与审计说明</h3>
+      <ul class="notes">
+        <li>本 HTML 是离线自包含报告：Plotly.js 从本地已安装的 plotly 包内联一次，不加载外部脚本、样式、字体或 CDN 资源，断网可直接打开。</li>
+        <li>上传的字段名、文本、分组标签、分层标签与审计信息均经 Jinja2 自动转义；图表数据以安全 JSON 嵌入并通过 JSON.parse 读取，不把上传内容当作 HTML 或 JavaScript 执行。</li>
+        <li>默认报告不包含完整原始表、处理后表、逐行 row_id 或单元格修改明细。仅在导出 JSON 时显式开启 include_row_audit=True 才输出逐行审计明细（可能包含原始内容），请谨慎分享。</li>
+        <li>本报告数值为便于阅读的格式化显示（保留可读精度）；完整精度、全部参数与可复核字段请以同次导出的 JSON 分析记录为准。</li>
+        <li>分析配置与结果只在当前会话中生成，导出文件由使用者自行保存；项目代码的 MIT 许可证不覆盖第三方数据。</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="footer container">
+    <p>DataPrism v{{ report.meta.project_version }} · 生成时间 {{ report.meta.generated_at }}（UTC）</p>
+    <p>描述性统计与探索性对比，不构成因果判断、统计显著性结论或“最佳方案”推荐。</p>
+  </footer>
+
+  <!-- dataprism:plotly-inline:start (trusted Plotly.js from the installed plotly package; inlined once) -->
+  <script type="text/javascript">
+{{ plotly_js }}
+  </script>
+  <!-- dataprism:plotly-inline:end -->
+  <script type="text/javascript">
+{{ chart_init_js }}
+  </script>
+</body>
+</html>

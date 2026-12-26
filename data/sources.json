@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "datasets": [
+    {
+      "dataset_id": "palmer_penguins_simplified",
+      "title": "Palmer Penguins (simplified penguins table)",
+      "source_url": "https://allisonhorst.github.io/palmerpenguins/",
+      "download_url": "https://raw.githubusercontent.com/allisonhorst/palmerpenguins/main/inst/extdata/penguins.csv",
+      "download_expected_sha256": "f204db2c753b0937caac3cb35258562c14f073e4bbc76be24b4c51ce22767a93",
+      "license": "CC0-1.0",
+      "version": "palmerpenguins simplified penguins table: 344 records, 8 source columns; supplied as local CSV, no explicit release/version label in the file",
+      "retrieved_date": "2026-12-26",
+      "retrieval_method": "local_user_supplied_file",
+      "retrieval_note": "原始文件由用户在本地提供；脚本只读并原样复制到 data/raw/penguins.csv，未修改用户输入文件，本次准备未联网下载。",
+      "download_verified": false,
+      "raw_file": "data/raw/penguins.csv",
+      "raw_sha256": "f204db2c753b0937caac3cb35258562c14f073e4bbc76be24b4c51ce22767a93",
+      "raw_size_bytes": 15241,
+      "raw_archive_file": null,
+      "raw_archive_sha256": null,
+      "raw_archive_size_bytes": null,
+      "archive_chain": [],
+      "processed_file": "data/processed/penguins.csv",
+      "processed_sha256": "2ab43189e0ea7dde681b2050881fa09c4963d4ac79f9d3d6fafb8a032d61d8e7",
+      "processed_size_bytes": 16519,
+      "records": 344,
+      "columns": 9,
+      "config": "configs/datasets/penguins.json",
+      "citation": "Horst AM, Hill AP, Gorman KB (2020). palmerpenguins: Palmer Archipelago (Antarctica) penguin data. R package. doi:10.5281/zenodo.3960218",
+      "preparation": "读取原始 UTF-8 逗号 CSV；保持记录顺序与全部字段值（包括字符串 NA）不变，在首列追加从 1 开始的唯一 record_id；以 UTF-8、逗号分隔、LF 换行的 CSV 输出。不清洗、不填补、不去重；NA 仅由 configs/datasets/penguins.json 的 csv_options.missing_tokens 显式声明。"
+    },
+    {
+      "dataset_id": "uci_student_mat",
+      "title": "UCI Student Performance (student-mat.csv)",
+      "source_url": "https://archive.ics.uci.edu/dataset/320/student+performance",
+      "download_url": "https://archive.ics.uci.edu/static/public/320/student+performance.zip",
+      "download_expected_sha256": "82ae9d66437b9808df42e8c89d2bb179c46e9cfbcf06f38abc1d20b3b747e177",
+      "license": "CC-BY-4.0",
+      "version": "UCI Student Performance (student+performance.zip -> student.zip -> student-mat.csv): 395 records, 33 source columns; no explicit release/version label in the supplied files",
+      "retrieved_date": "2026-12-26",
+      "retrieval_method": "local_user_supplied_file",
+      "retrieval_note": "原始文件由用户在本地提供（student+performance.zip 或 zip 原件，内含 student.zip → student-mat.csv）；脚本只读并在内存中解压，将原始压缩包与原始 CSV 成员字节原样保存到 data/raw/，未修改用户输入文件，本次准备未联网下载。",
+      "download_verified": false,
+      "raw_file": "data/raw/student-mat.csv",
+      "raw_sha256": "e47f9ee225e1ee6e69b7564e6dac7123e80b8486677fe111f351964cef5dec80",
+      "raw_size_bytes": 56993,
+      "raw_archive_file": "data/raw/student+performance.zip",
+      "raw_archive_sha256": "82ae9d66437b9808df42e8c89d2bb179c46e9cfbcf06f38abc1d20b3b747e177",
+      "raw_archive_size_bytes": 40735,
+      "archive_chain": [
+        {
+          "member": "student.zip",
+          "sha256": "4f671ae4598c20bb4e64de0f65931c98a609a52e383604e2601bd8f7e3822427",
+          "size_bytes": 20478
+        },
+        {
+          "member": "student.zip!/student-mat.csv",
+          "sha256": "e47f9ee225e1ee6e69b7564e6dac7123e80b8486677fe111f351964cef5dec80",
+          "size_bytes": 56993
+        }
+      ],
+      "processed_file": "data/processed/student_mat.csv",
+      "processed_sha256": "7863291d9db2166684630c5a0efefa2e6aa7c2f85e4bdfe40db207ff519db390",
+      "processed_size_bytes": 43465,
+      "records": 395,
+      "columns": 34,
+      "config": "configs/datasets/student_mat.json",
+      "citation": "P. Cortez and A. Silva. Using Data Mining to Predict Secondary School Student Performance. Proceedings of 5th FUBUTEC 2008, pp. 5-12, Porto, Portugal, April 2008.",
+      "preparation": "从原始 student+performance.zip（或 zip 原件）在内存中解压 student.zip 并取出 student-mat.csv；按分号分隔、双引号转义的标准 CSV 语法解析后，保持记录顺序与全部字段值不变，在首列追加从 1 开始的唯一 record_id；以 UTF-8、逗号分隔、LF 换行的 CSV 输出。不清洗、不填补、不去重；G3 零分保留；不拼接 student-por.csv。"
+    }
+  ],
+  "optional_not_included": [
+    {
+      "dataset_id": "uci_adult",
+      "title": "UCI Adult",
+      "source_url": "https://archive.ics.uci.edu/dataset/2/adult",
+      "status": "optional_not_included",
+      "included": false,
+      "verified": false,
+      "note": "可选数据集，第一版未纳入数据准备、演示入口或评测；本交付未下载、未验证，也不声称已支持。"
+    }
+  ]
+}

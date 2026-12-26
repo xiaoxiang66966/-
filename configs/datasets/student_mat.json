@@ -1,0 +1,228 @@
+{
+  "dataset_id": "uci_student_mat",
+  "display_name": "UCI Student Performance（数学）",
+  "source_label": "real",
+  "file": "data/processed/student_mat.csv",
+  "description": "葡萄牙两所学校学生数学成绩（student-mat.csv），395 条记录、34 列（含 record_id）；官方说明原始数据无缺失值。默认分析：比较 GP/MS 两校 G3 成绩，按住址（address）分层。G1/G2/G3 为 0–20 的数值，零分是合法成绩，不自动删除；不拼接学生葡萄牙语成绩表 student-por.csv。",
+  "records": 395,
+  "columns": 34,
+  "csv_options": {
+    "encoding": "utf-8",
+    "missing_tokens": []
+  },
+  "schema": [
+    {
+      "name": "record_id",
+      "kind": "id"
+    },
+    {
+      "name": "school",
+      "kind": "categorical"
+    },
+    {
+      "name": "sex",
+      "kind": "categorical"
+    },
+    {
+      "name": "age",
+      "kind": "numeric",
+      "minimum": 15,
+      "maximum": 22
+    },
+    {
+      "name": "address",
+      "kind": "categorical"
+    },
+    {
+      "name": "famsize",
+      "kind": "categorical"
+    },
+    {
+      "name": "Pstatus",
+      "kind": "categorical"
+    },
+    {
+      "name": "Medu",
+      "kind": "numeric",
+      "minimum": 0,
+      "maximum": 4
+    },
+    {
+      "name": "Fedu",
+      "kind": "numeric",
+      "minimum": 0,
+      "maximum": 4
+    },
+    {
+      "name": "Mjob",
+      "kind": "categorical"
+    },
+    {
+      "name": "Fjob",
+      "kind": "categorical"
+    },
+    {
+      "name": "reason",
+      "kind": "categorical"
+    },
+    {
+      "name": "guardian",
+      "kind": "categorical"
+    },
+    {
+      "name": "traveltime",
+      "kind": "numeric",
+      "minimum": 1,
+      "maximum": 4
+    },
+    {
+      "name": "studytime",
+      "kind": "numeric",
+      "minimum": 1,
+      "maximum": 4
+    },
+    {
+      "name": "failures",
+      "kind": "numeric",
+      "minimum": 0,
+      "maximum": 4
+    },
+    {
+      "name": "schoolsup",
+      "kind": "categorical"
+    },
+    {
+      "name": "famsup",
+      "kind": "categorical"
+    },
+    {
+      "name": "paid",
+      "kind": "categorical"
+    },
+    {
+      "name": "activities",
+      "kind": "categorical"
+    },
+    {
+      "name": "nursery",
+      "kind": "categorical"
+    },
+    {
+      "name": "higher",
+      "kind": "categorical"
+    },
+    {
+      "name": "internet",
+      "kind": "categorical"
+    },
+    {
+      "name": "romantic",
+      "kind": "categorical"
+    },
+    {
+      "name": "famrel",
+      "kind": "numeric",
+      "minimum": 1,
+      "maximum": 5
+    },
+    {
+      "name": "freetime",
+      "kind": "numeric",
+      "minimum": 1,
+      "maximum": 5
+    },
+    {
+      "name": "goout",
+      "kind": "numeric",
+      "minimum": 1,
+      "maximum": 5
+    },
+    {
+      "name": "Dalc",
+      "kind": "numeric",
+      "minimum": 1,
+      "maximum": 5
+    },
+    {
+      "name": "Walc",
+      "kind": "numeric",
+      "minimum": 1,
+      "maximum": 5
+    },
+    {
+      "name": "health",
+      "kind": "numeric",
+      "minimum": 1,
+      "maximum": 5
+    },
+    {
+      "name": "absences",
+      "kind": "numeric",
+      "minimum": 0,
+      "maximum": 93
+    },
+    {
+      "name": "G1",
+      "kind": "numeric",
+      "minimum": 0,
+      "maximum": 20
+    },
+    {
+      "name": "G2",
+      "kind": "numeric",
+      "minimum": 0,
+      "maximum": 20
+    },
+    {
+      "name": "G3",
+      "kind": "numeric",
+      "minimum": 0,
+      "maximum": 20
+    }
+  ],
+  "analysis": {
+    "group_col": "school",
+    "group_a": "GP",
+    "group_b": "MS",
+    "value_col": "G3",
+    "stratum_col": "address",
+    "iqr_multiplier": 1.5,
+    "min_group_n": 5,
+    "zero_tolerance": 1e-09
+  },
+  "source": {
+    "dataset": "UCI Student Performance (student-mat.csv)",
+    "url": "https://archive.ics.uci.edu/dataset/320/student+performance",
+    "download_url": "https://archive.ics.uci.edu/static/public/320/student+performance.zip",
+    "license": "CC-BY-4.0",
+    "version": "UCI Student Performance (student+performance.zip -> student.zip -> student-mat.csv): 395 records, 33 source columns; no explicit release/version label in the supplied files",
+    "retrieved_date": "2026-12-26",
+    "retrieval_method": "local_user_supplied_file",
+    "raw_path": "data/raw/student-mat.csv",
+    "raw_sha256": "e47f9ee225e1ee6e69b7564e6dac7123e80b8486677fe111f351964cef5dec80",
+    "raw_size_bytes": 56993,
+    "raw_archive_path": "data/raw/student+performance.zip",
+    "raw_archive_sha256": "82ae9d66437b9808df42e8c89d2bb179c46e9cfbcf06f38abc1d20b3b747e177",
+    "raw_archive_size_bytes": 40735,
+    "archive_chain": [
+      {
+        "member": "student.zip",
+        "sha256": "4f671ae4598c20bb4e64de0f65931c98a609a52e383604e2601bd8f7e3822427",
+        "size_bytes": 20478
+      },
+      {
+        "member": "student.zip!/student-mat.csv",
+        "sha256": "e47f9ee225e1ee6e69b7564e6dac7123e80b8486677fe111f351964cef5dec80",
+        "size_bytes": 56993
+      }
+    ],
+    "processed_path": "data/processed/student_mat.csv",
+    "processed_sha256": "7863291d9db2166684630c5a0efefa2e6aa7c2f85e4bdfe40db207ff519db390",
+    "processed_size_bytes": 43465,
+    "records": 395,
+    "columns": 34,
+    "citation": "P. Cortez and A. Silva. Using Data Mining to Predict Secondary School Student Performance. Proceedings of 5th FUBUTEC 2008, pp. 5-12, Porto, Portugal, April 2008.",
+    "download_verified": false,
+    "note": "原始文件为分号分隔并带双引号；processed 文件按标准 CSV 语法解析后转换为 UTF-8、逗号分隔、LF 换行 CSV，并追加唯一 record_id 列。字段值原样保留、未提前清洗（G3 零分是合法成绩，全部保留）；未拼接 student-por.csv；record_id 不是官方学号。G1/G2/G3 数值范围 0–20，其他有序量表字段范围按 UCI 数据说明设置。原始文件来自用户本地提供，未声称在线下载。"
+  }
+}

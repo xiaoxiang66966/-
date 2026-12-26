@@ -1,0 +1,8 @@
+experiment_id,contamination,nominal_proportion,actual_proportion,seed,scenario_id,status,low_sample,absolute_deviation,difference,reference_difference,direction,reference_direction,direction_changed
+rm11,random_missing,0.01,0.01,11,S0,ok,False,0.0,1.0,1.0,a_higher,a_higher,False
+rm22,random_missing,0.01,0.01,22,S0,ok,False,0.2,1.2,1.0,a_higher,a_higher,True
+rm33,random_missing,0.01,0.01,33,S0,ok,False,0.4,0.2,1.0,approximately_equal,a_higher,True
+rm44,random_missing,0.01,0.01,44,S0,ok,True,0.6,1.6,1.0,a_higher,a_higher,False
+rm55,random_missing,0.01,0.01,55,S0,insufficient_data,False,,,,,,
+re11,range_error,0.10,0.10,11,S2,insufficient_data,False,,,,,,
+re22,range_error,0.10,0.10,22,S2,insufficient_data,False,,,,,,
