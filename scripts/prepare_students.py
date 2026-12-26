@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Prepare UCI Student Performance (mathematics) for DataPrism.
+"""准备 UCI Student Performance（数学，student-mat.csv）数据集。
 
-Local-first workflow::
+本地优先流程::
 
     python scripts/prepare_students.py
     python scripts/prepare_students.py --raw path/to/student+performance.zip
@@ -9,14 +9,12 @@ Local-first workflow::
     python scripts/prepare_students.py --root /tmp/root --raw fixture.csv
     python scripts/prepare_students.py --download
 
-The original ``student-mat.csv`` uses semicolons and CSV quoting.  This
-script parses it as a semicolon CSV, keeps the parsed field values untouched,
-prepends a 1-based ``record_id`` and writes a standard UTF-8 comma/LF CSV to
-``data/processed/student_mat.csv``.  A zip source may be the original
-``student+performance.zip`` (nested ``student.zip`` → ``student-mat.csv``),
-the inner ``student.zip``, or a zip directly containing ``student-mat.csv``;
-extraction happens in memory.  Default operation never touches the network;
-``--download`` is explicit and optional.
+原始 ``student-mat.csv`` 以分号分隔并使用双引号。脚本按分号 CSV 解析，
+保持解析后的字段值不变，在首列追加从 1 开始的 ``record_id``，写出
+标准 UTF-8 逗号/LF CSV ``data/processed/student_mat.csv``。zip 来源可以是
+官方 ``student+performance.zip``（内含 ``student.zip`` → ``student-mat.csv``）、
+内层 ``student.zip``，或直接含 ``student-mat.csv`` 的 zip；解压只在内存中进行。
+默认不访问网络，``--download`` 为显式可选操作。
 """
 
 from __future__ import annotations
@@ -29,7 +27,7 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-try:  # running as ``python scripts/prepare_students.py``
+try:  # 直接以 ``python scripts/prepare_students.py`` 运行
     from _data_common import (
         README_REL,
         REPO_ROOT,
@@ -53,7 +51,7 @@ try:  # running as ``python scripts/prepare_students.py``
         sha256_bytes,
         sha256_file,
     )
-except ModuleNotFoundError:  # imported via importlib without scripts/ on sys.path
+except ModuleNotFoundError:  # 通过 importlib 导入且 scripts/ 不在 sys.path
     _SCRIPT_DIR = Path(__file__).resolve().parent
     if str(_SCRIPT_DIR) not in sys.path:
         sys.path.insert(0, str(_SCRIPT_DIR))
@@ -100,7 +98,7 @@ CITATION = (
     "Performance. Proceedings of 5th FUBUTEC 2008, pp. 5-12, Porto, Portugal, April 2008."
 )
 
-#: SHA-256 values of the user-supplied local originals (LF bytes).
+#: 用户本地提供的原始文件（LF 字节）的 SHA-256。
 EXPECTED_ARCHIVE_SHA256 = "82ae9d66437b9808df42e8c89d2bb179c46e9cfbcf06f38abc1d20b3b747e177"
 EXPECTED_NESTED_ZIP_SHA256 = "4f671ae4598c20bb4e64de0f65931c98a609a52e383604e2601bd8f7e3822427"
 EXPECTED_CSV_SHA256 = "e47f9ee225e1ee6e69b7564e6dac7123e80b8486677fe111f351964cef5dec80"
@@ -110,7 +108,7 @@ EXPECTED_CSV_SIZE = 56993
 KNOWN_RECORDS = 395
 EXPECTED_SOURCE_COLUMNS = 33
 
-#: Original student-mat.csv columns in source order (semicolon-delimited).
+#: 原始 student-mat.csv 的列顺序（分号分隔）。
 SOURCE_COLUMNS: tuple[str, ...] = (
     "school",
     "sex",
@@ -147,9 +145,8 @@ SOURCE_COLUMNS: tuple[str, ...] = (
     "G3",
 )
 
-#: Column kinds plus codebook ranges.  Categorical codes such as school/address
-#: stay categorical even though they are short alphabetic codes; ordinal
-#: numeric fields are numeric.  G1/G2/G3 are 0-20 and zero is a valid grade.
+#: 列类型及 UCI 数据说明中的取值范围。school/address 等短代码保持类别；
+#: 有序量表为数值；G1/G2/G3 为 0-20，零分是合法成绩。
 SCHEMA: tuple[dict[str, Any], ...] = (
     {"name": "record_id", "kind": "id"},
     {"name": "school", "kind": "categorical"},
@@ -206,6 +203,11 @@ SOURCE_NOTE = (
     "原始文件来自用户本地提供，未声称在线下载。"
 )
 
+DOWNLOAD_RETRIEVAL_NOTE = (
+    "原始文件由准备脚本以 --download 显式下载 student+performance.zip，SHA-256 与已知期望一致后"
+    "写入 data/raw/，再在内存中解压 student.zip → student-mat.csv。"
+)
+
 
 def _preparation(archive_used: bool) -> str:
     if archive_used:
@@ -257,64 +259,66 @@ def _local_note(archive_used: bool) -> str:
     )
 
 
-DOWNLOAD_RETRIEVAL_NOTE = (
-    "原始文件由准备脚本以 --download 显式下载 student+performance.zip，SHA-256 与已知期望一致后"
-    "写入 data/raw/，再在内存中解压 student.zip → student-mat.csv。"
-)
-
-
 # --------------------------------------------------------------------------- #
-# Zip extraction (memory only; the input archive is never modified)
+# zip 解压（只在内存中；绝不修改输入压缩包）
 # --------------------------------------------------------------------------- #
 
 
-def _is_ignored_zip_member(name: str) -> bool:
+def _ignored_member(name: str) -> bool:
     normalised = name.replace("\\", "/")
     if not normalised or normalised.endswith("/"):
         return True
     if normalised.startswith("__MACOSX/"):
         return True
-    leaf = normalised.rsplit("/", 1)[-1]
-    return leaf.startswith("._")
+    return normalised.rsplit("/", 1)[-1].startswith("._")
 
 
-def _find_member(names: Sequence[str], filename: str) -> str | None:
-    """Find *filename* in a zip, preferring an exact top-level match."""
+def _usable_member(names: Sequence[str], filename: str) -> str | None:
+    """在 zip 条目名中查找 *filename*，优先完全匹配顶层文件名。"""
 
     wanted = filename.lower()
-    usable = [name for name in names if not _is_ignored_zip_member(name)]
+    usable = [name for name in names if not _ignored_member(name)]
     exact = [name for name in usable if name == filename]
     if exact:
         return sorted(exact)[0]
-    matches = [
+    candidates = [
         name
         for name in usable
         if name.replace("\\", "/").rsplit("/", 1)[-1].lower() == wanted
     ]
-    if not matches:
+    if not candidates:
         return None
-    return sorted(matches, key=lambda n: (n.count("/"), len(n), n))[0]
+    return sorted(candidates, key=lambda n: (n.count("/"), len(n), n))[0]
 
 
-def _zip_entry_bytes(archive: zipfile.ZipFile, member: str, *, label: str) -> bytes:
+def _member_bytes(archive: zipfile.ZipFile, member: str, *, label: str) -> bytes:
     try:
         return archive.read(member)
     except (KeyError, OSError, zipfile.BadZipFile, RuntimeError) as exc:
         raise DataPrepError(f"{label}: 无法读取压缩包成员 {member!r}：{exc}") from exc
 
 
-def extract_student_mat(archive_bytes: bytes, *, label: str = "student archive") -> tuple[bytes, list[dict[str, Any]]]:
-    """Extract ``student-mat.csv`` from an in-memory zip.
+def _chain_item(member: str, data: bytes) -> dict[str, Any]:
+    return {
+        "member": member,
+        "sha256": sha256_bytes(data),
+        "size_bytes": len(data),
+    }
 
-    Supported layouts:
 
-    * outer ``student+performance.zip`` → nested ``student.zip`` → ``student-mat.csv``
-      (the official layout);
-    * a zip directly containing ``student-mat.csv`` (e.g. inner ``student.zip``);
-    * an outer zip with another nested zip that contains ``student-mat.csv``.
+def extract_student_mat(
+    archive_bytes: bytes, *, label: str = "student archive"
+) -> tuple[bytes, list[dict[str, Any]]]:
+    """从内存中的 zip 取出 ``student-mat.csv``。
 
-    Returns ``(csv_bytes, chain)`` where ``chain`` lists the actual member bytes
-    and their hashes.  No temporary files are written.
+    支持的布局：
+
+    * 外层 ``student+performance.zip`` → 内层 ``student.zip`` → ``student-mat.csv``（官方布局）；
+    * 直接包含 ``student-mat.csv`` 的 zip（例如内层 ``student.zip``）；
+    * 外层 zip 中另一个包含 ``student-mat.csv`` 的内层 zip。
+
+    返回 ``(csv_bytes, chain)``，chain 记录实际读取的成员字节与哈希；
+    不写任何临时文件。
     """
 
     try:
@@ -324,24 +328,18 @@ def extract_student_mat(archive_bytes: bytes, *, label: str = "student archive")
 
     with outer:
         names = outer.namelist()
-        csv_member = _find_member(names, "student-mat.csv")
-        if csv_member is not None:
-            csv_bytes = _zip_entry_bytes(outer, csv_member, label=label)
-            return csv_bytes, [
-                {
-                    "member": csv_member,
-                    "sha256": sha256_bytes(csv_bytes),
-                    "size_bytes": len(csv_bytes),
-                }
-            ]
+        direct = _usable_member(names, "student-mat.csv")
+        if direct is not None:
+            csv_bytes = _member_bytes(outer, direct, label=label)
+            return csv_bytes, [_chain_item(direct, csv_bytes)]
 
-        nested_names = [
+        nested = [
             name
             for name in names
-            if not _is_ignored_zip_member(name)
+            if not _ignored_member(name)
             and name.replace("\\", "/").lower().endswith(".zip")
         ]
-        nested_names.sort(
+        nested.sort(
             key=lambda n: (
                 0 if n.replace("\\", "/").rsplit("/", 1)[-1].lower() == "student.zip" else 1,
                 n.count("/"),
@@ -349,28 +347,20 @@ def extract_student_mat(archive_bytes: bytes, *, label: str = "student archive")
                 n,
             )
         )
-        for nested_name in nested_names:
-            nested_bytes = _zip_entry_bytes(outer, nested_name, label=label)
+        for nested_name in nested:
+            nested_bytes = _member_bytes(outer, nested_name, label=label)
             try:
                 inner = zipfile.ZipFile(io.BytesIO(nested_bytes))
             except (zipfile.BadZipFile, OSError):
                 continue
             with inner:
-                inner_csv = _find_member(inner.namelist(), "student-mat.csv")
+                inner_csv = _usable_member(inner.namelist(), "student-mat.csv")
                 if inner_csv is None:
                     continue
-                csv_bytes = _zip_entry_bytes(inner, inner_csv, label=label)
+                csv_bytes = _member_bytes(inner, inner_csv, label=label)
                 return csv_bytes, [
-                    {
-                        "member": nested_name,
-                        "sha256": sha256_bytes(nested_bytes),
-                        "size_bytes": len(nested_bytes),
-                    },
-                    {
-                        "member": f"{nested_name}!/{inner_csv}",
-                        "sha256": sha256_bytes(csv_bytes),
-                        "size_bytes": len(csv_bytes),
-                    },
+                    _chain_item(nested_name, nested_bytes),
+                    _chain_item(f"{nested_name}!/{inner_csv}", csv_bytes),
                 ]
     raise DataPrepError(
         f"{label}: 压缩包内找不到 student-mat.csv（顶层或 student.zip 内）。"
@@ -379,11 +369,11 @@ def extract_student_mat(archive_bytes: bytes, *, label: str = "student archive")
 
 
 # --------------------------------------------------------------------------- #
-# Source resolution
+# 来源解析
 # --------------------------------------------------------------------------- #
 
 
-def _source_dict(
+def _source(
     *,
     kind: str,
     csv_bytes: bytes,
@@ -400,11 +390,11 @@ def _source_dict(
     }
 
 
-def _resolve_default_source(root: Path) -> dict[str, Any]:
-    """Prefer the verified raw archive, then the verified raw CSV in ``root``."""
+def _default_source(root: Path) -> dict[str, Any]:
+    """优先使用经校验的 raw 压缩包，其次经校验的 raw CSV。"""
 
-    archive_candidates: list[Path] = [root / RAW_ARCHIVE_REL]
-    csv_candidates: list[Path] = [root / RAW_CSV_REL]
+    archive_candidates = [root / RAW_ARCHIVE_REL]
+    csv_candidates = [root / RAW_CSV_REL]
 
     mismatches: list[str] = []
     for candidate in archive_candidates:
@@ -423,7 +413,7 @@ def _resolve_default_source(root: Path) -> dict[str, Any]:
                 f"SHA-256 为 {csv_sha}，与已知期望 {EXPECTED_CSV_SHA256} 不一致；"
                 "不会使用或覆盖任何文件。"
             )
-        return _source_dict(
+        return _source(
             kind="archive",
             csv_bytes=csv_bytes,
             archive_bytes=archive_bytes,
@@ -436,7 +426,7 @@ def _resolve_default_source(root: Path) -> dict[str, Any]:
             continue
         actual = sha256_file(candidate)
         if actual == EXPECTED_CSV_SHA256:
-            return _source_dict(
+            return _source(
                 kind="csv",
                 csv_bytes=candidate.read_bytes(),
                 source_path=candidate,
@@ -459,47 +449,95 @@ def _resolve_default_source(root: Path) -> dict[str, Any]:
     )
 
 
-def _load_explicit_source(raw_path: str | os.PathLike[str]) -> dict[str, Any]:
-    """Load an explicit local CSV or zip without modifying it."""
+def _explicit_source(raw_path: str | os.PathLike[str]) -> dict[str, Any]:
+    """读取显式给出的本地 CSV 或 zip，不修改它。"""
 
     source_path = Path(raw_path)
     data = read_source_bytes(source_path, label=f"{LABEL} 原始文件")
-    looks_like_zip = source_path.suffix.lower() == ".zip" or zipfile.is_zipfile(io.BytesIO(data))
-    if looks_like_zip:
-        csv_bytes, chain = extract_student_mat(data, label=f"{LABEL} 原始压缩包")
-        archive_sha = sha256_bytes(data)
-        csv_sha = sha256_bytes(csv_bytes)
-        if archive_sha == EXPECTED_ARCHIVE_SHA256 and csv_sha != EXPECTED_CSV_SHA256:
-            raise HashMismatchError(
-                f"{LABEL}: 提供的压缩包与已知原始压缩包 SHA-256 一致，但内部 "
-                f"student-mat.csv 的 SHA-256 为 {csv_sha}，与期望 {EXPECTED_CSV_SHA256} 不一致。"
-            )
-        return _source_dict(
-            kind="archive",
-            csv_bytes=csv_bytes,
-            archive_bytes=data,
-            chain=chain,
-            source_path=source_path,
+    looks_zip = source_path.suffix.lower() == ".zip" or zipfile.is_zipfile(
+        io.BytesIO(data)
+    )
+    if not looks_zip:
+        return _source(kind="csv", csv_bytes=data, source_path=source_path)
+
+    csv_bytes, chain = extract_student_mat(data, label=f"{LABEL} 原始压缩包")
+    archive_sha = sha256_bytes(data)
+    csv_sha = sha256_bytes(csv_bytes)
+    if archive_sha == EXPECTED_ARCHIVE_SHA256 and csv_sha != EXPECTED_CSV_SHA256:
+        raise HashMismatchError(
+            f"{LABEL}: 提供的压缩包与已知原始压缩包 SHA-256 一致，但内部 "
+            f"student-mat.csv 的 SHA-256 为 {csv_sha}，与期望 {EXPECTED_CSV_SHA256} 不一致。"
         )
-    return _source_dict(kind="csv", csv_bytes=data, source_path=source_path)
+    return _source(
+        kind="archive",
+        csv_bytes=csv_bytes,
+        archive_bytes=data,
+        chain=chain,
+        source_path=source_path,
+    )
 
 
-def _archive_destination(archive_bytes: bytes, chain: list[dict[str, Any]]) -> str:
-    """Choose a truthful raw filename for the supplied zip."""
+def _archive_destination(
+    archive_bytes: bytes, chain: list[dict[str, Any]]
+) -> str:
+    """为提供的 zip 选择真实的 raw 文件名。"""
 
-    archive_sha = sha256_bytes(archive_bytes)
-    if archive_sha == EXPECTED_NESTED_ZIP_SHA256:
+    if sha256_bytes(archive_bytes) == EXPECTED_NESTED_ZIP_SHA256:
         return RAW_INNER_ARCHIVE_REL
-    # A zip that directly contains student-mat.csv is the inner-style archive
-    # (normally student.zip); an archive with a nested zip member is the
-    # outer student+performance.zip style.
+    # 直接含 student-mat.csv 的 zip 属于内层风格（通常是 student.zip）；
+    # 含内层 zip 的压缩包属于外层 student+performance.zip 风格。
     if len(chain) <= 1:
         return RAW_INNER_ARCHIVE_REL
     return RAW_ARCHIVE_REL
 
 
+def _validate_header(header: Sequence[str]) -> None:
+    if list(header) != list(SOURCE_COLUMNS):
+        raise DataPrepError(
+            f"{LABEL}: 原始 student-mat.csv 表头与已知 33 列不一致。\n"
+            f"期望列：{';'.join(SOURCE_COLUMNS)}\n实际列：{';'.join(header)}"
+        )
+
+
+def _fetch_explicit(
+    root_path: Path,
+    archive_dest: Path,
+    csv_dest: Path,
+    opener: Callable[..., Any] | None,
+) -> bool:
+    """检查已有 raw 文件后执行显式下载；仅本次写入新压缩包时返回 True。"""
+
+    # 若本次下载会写入/解压出的 raw 文件已存在且哈希未知或不同，先拒绝（不联网）。
+    guard_existing_file(
+        archive_dest,
+        EXPECTED_ARCHIVE_SHA256,
+        label=f"{LABEL} 原始压缩包",
+    )
+    guard_existing_file(
+        csv_dest,
+        EXPECTED_CSV_SHA256,
+        label=f"{LABEL} 原始 CSV",
+    )
+    try:
+        outcome = ensure_downloaded(
+            DOWNLOAD_URL,
+            EXPECTED_ARCHIVE_SHA256,
+            archive_dest,
+            opener=opener,
+            label=f"{LABEL} 原始压缩包",
+        )
+    except DownloadError as exc:
+        print(
+            f"[{LABEL}] 警告: {exc}；不会中断本地流程，回退到本地原始文件。",
+            file=sys.stderr,
+        )
+        return False
+    print(f"[{LABEL}] --download: {outcome}（{RAW_ARCHIVE_REL}）")
+    return outcome == "downloaded"
+
+
 def build_config(entry: dict[str, Any]) -> dict[str, Any]:
-    """Build the dataset config from actual counters and source provenance."""
+    """根据实际计数与来源信息构造数据集配置。"""
 
     records = int(entry["records"])
     columns = int(entry["columns"])
@@ -549,10 +587,10 @@ def prepare(
     received_date: str | None = None,
     opener: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    """Prepare Student Performance math files under *root* and return the entry.
+    """在 *root* 下准备 Student Performance 数学文件并返回新条目。
 
-    Parameters mirror :func:`prepare_penguins.prepare`; *raw* accepts either
-    a zip archive or a semicolon-separated ``student-mat.csv``.
+    参数与 :func:`prepare_penguins.prepare` 一致；*raw* 可为 zip 压缩包或
+    分号分隔的 ``student-mat.csv``。
     """
 
     root_path = (REPO_ROOT if root is None else Path(root)).resolve()
@@ -561,43 +599,15 @@ def prepare(
     processed_dest = root_path / PROCESSED_REL
 
     document = load_sources(root_path)
-    existing_entry = find_dataset_entry(document, DATASET_ID)
+    previous = find_dataset_entry(document, DATASET_ID)
 
     downloaded_now = False
     if download:
-        # Refuse before any network request if a raw file this download would
-        # install/extract has an unknown or different hash.
-        guard_existing_file(
-            archive_dest,
-            EXPECTED_ARCHIVE_SHA256,
-            label=f"{LABEL} 原始压缩包",
-        )
-        guard_existing_file(
-            csv_dest,
-            EXPECTED_CSV_SHA256,
-            label=f"{LABEL} 原始 CSV",
-        )
-        try:
-            outcome = ensure_downloaded(
-                DOWNLOAD_URL,
-                EXPECTED_ARCHIVE_SHA256,
-                archive_dest,
-                opener=opener,
-                label=f"{LABEL} 原始压缩包",
-            )
-        except DownloadError as exc:
-            print(
-                f"[{LABEL}] 警告: {exc}；不会中断本地流程，回退到本地原始文件。",
-                file=sys.stderr,
-            )
-        else:
-            downloaded_now = outcome == "downloaded"
-            print(f"[{LABEL}] --download: {outcome}（{RAW_ARCHIVE_REL}）")
+        downloaded_now = _fetch_explicit(root_path, archive_dest, csv_dest, opener)
 
-    if raw is not None:
-        source = _load_explicit_source(raw)
-    else:
-        source = _resolve_default_source(root_path)
+    source = (
+        _explicit_source(raw) if raw is not None else _default_source(root_path)
+    )
 
     csv_bytes: bytes = source["csv_bytes"]
     archive_bytes: bytes | None = source["archive_bytes"]
@@ -607,18 +617,16 @@ def prepare(
     header, rows = parse_delimited(
         csv_bytes, delimiter=";", label=f"{LABEL} 原始 CSV"
     )
-    if header != list(SOURCE_COLUMNS):
-        raise DataPrepError(
-            f"{LABEL}: 原始 student-mat.csv 表头与已知 33 列不一致。\n"
-            f"期望列：{';'.join(SOURCE_COLUMNS)}\n实际列：{';'.join(header)}"
-        )
+    _validate_header(header)
 
     processed_bytes, records, columns = build_processed_csv(header, rows)
     csv_sha = sha256_bytes(csv_bytes)
     processed_sha = sha256_bytes(processed_bytes)
-    archive_sha = sha256_bytes(archive_bytes) if archive_bytes is not None else None
+    archive_sha = (
+        sha256_bytes(archive_bytes) if archive_bytes is not None else None
+    )
 
-    # All validation is complete before anything under data/ is modified.
+    # 全部校验完成之后才改动 data/ 下的内容。
     archive_rel: str | None = None
     if archive_bytes is not None:
         archive_rel = _archive_destination(archive_bytes, chain)
@@ -631,14 +639,14 @@ def prepare(
     atomic_write_bytes(processed_dest, processed_bytes)
 
     actual_download = downloaded_now and raw is None
-    content_matches_existing = bool(
-        existing_entry
-        and existing_entry.get("raw_sha256") == csv_sha
-        and existing_entry.get("raw_archive_sha256") == archive_sha
+    same_content = bool(
+        previous
+        and previous.get("raw_sha256") == csv_sha
+        and previous.get("raw_archive_sha256") == archive_sha
     )
     retrieval = resolve_retrieval(
-        existing=existing_entry,
-        content_matches_existing=content_matches_existing,
+        existing=previous,
+        content_matches_existing=same_content,
         downloaded_now=actual_download,
         received_date=received_date,
         local_note=_local_note(archive_used),
@@ -662,7 +670,9 @@ def prepare(
         "raw_size_bytes": len(csv_bytes),
         "raw_archive_file": archive_rel,
         "raw_archive_sha256": archive_sha,
-        "raw_archive_size_bytes": len(archive_bytes) if archive_bytes is not None else None,
+        "raw_archive_size_bytes": (
+            len(archive_bytes) if archive_bytes is not None else None
+        ),
         "archive_chain": [dict(item) for item in chain],
         "processed_file": PROCESSED_REL,
         "processed_sha256": processed_sha,
@@ -673,8 +683,7 @@ def prepare(
         "citation": CITATION,
         "preparation": _preparation(archive_used),
     }
-    config = build_config(entry)
-    finalize_dataset(root_path, entry, config)
+    finalize_dataset(root_path, entry, build_config(entry))
 
     describe_output(
         LABEL,
