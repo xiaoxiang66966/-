@@ -1,0 +1,252 @@
+{
+  "truth_version": "1.0",
+  "generator": "scripts/generate_demo_data.py",
+  "generator_version": "0.1.0",
+  "experiment_id": "demo_injected",
+  "dataset": "demo_synthetic",
+  "source_file": "data/demo/clean.csv",
+  "source_sha256": "2c383b94ee1db6700b6cab02e6639132a0ebccc9ba766c1c5dc35e8e555b940c",
+  "seed": 42,
+  "contamination": "demo_mixed",
+  "contamination_types": [
+    "missing",
+    "type_error",
+    "duplicate_rows"
+  ],
+  "total_rows_before": 90,
+  "total_rows_after": 92,
+  "affected_output_rows": 9,
+  "actual_proportion": 0.09782608695652174,
+  "operations": [
+    {
+      "operation_index": 0,
+      "contamination": "missing",
+      "action": "set_missing",
+      "source_record_id": "D004",
+      "source_row_id": 4,
+      "output_row_id": 4,
+      "output_position": 3,
+      "column": "score",
+      "before": "81",
+      "after": "",
+      "reason": "missing: set score to an empty string on an original, non-duplicated record; raw value becomes missing"
+    },
+    {
+      "operation_index": 1,
+      "contamination": "type_error",
+      "action": "set_type_error",
+      "source_record_id": "D009",
+      "source_row_id": 9,
+      "output_row_id": 9,
+      "output_position": 8,
+      "column": "score",
+      "before": "82",
+      "after": "unknown",
+      "reason": "type_error: replace score with the non-numeric string 'unknown' on an original, non-duplicated record; raw value is not missing"
+    },
+    {
+      "operation_index": 2,
+      "contamination": "missing",
+      "action": "set_missing",
+      "source_record_id": "D022",
+      "source_row_id": 22,
+      "output_row_id": 22,
+      "output_position": 21,
+      "column": "score",
+      "before": "72",
+      "after": "",
+      "reason": "missing: set score to an empty string on an original, non-duplicated record; raw value becomes missing"
+    },
+    {
+      "operation_index": 3,
+      "contamination": "missing",
+      "action": "set_missing",
+      "source_record_id": "D038",
+      "source_row_id": 38,
+      "output_row_id": 38,
+      "output_position": 37,
+      "column": "score",
+      "before": "81",
+      "after": "",
+      "reason": "missing: set score to an empty string on an original, non-duplicated record; raw value becomes missing"
+    },
+    {
+      "operation_index": 4,
+      "contamination": "missing",
+      "action": "set_missing",
+      "source_record_id": "D051",
+      "source_row_id": 51,
+      "output_row_id": 51,
+      "output_position": 50,
+      "column": "score",
+      "before": "72",
+      "after": "",
+      "reason": "missing: set score to an empty string on an original, non-duplicated record; raw value becomes missing"
+    },
+    {
+      "operation_index": 5,
+      "contamination": "type_error",
+      "action": "set_type_error",
+      "source_record_id": "D058",
+      "source_row_id": 58,
+      "output_row_id": 58,
+      "output_position": 57,
+      "column": "score",
+      "before": "73",
+      "after": "unknown",
+      "reason": "type_error: replace score with the non-numeric string 'unknown' on an original, non-duplicated record; raw value is not missing"
+    },
+    {
+      "operation_index": 6,
+      "contamination": "missing",
+      "action": "set_missing",
+      "source_record_id": "D070",
+      "source_row_id": 70,
+      "output_row_id": 70,
+      "output_position": 69,
+      "column": "score",
+      "before": "78",
+      "after": "",
+      "reason": "missing: set score to an empty string on an original, non-duplicated record; raw value becomes missing"
+    },
+    {
+      "operation_index": 7,
+      "contamination": "duplicate_rows",
+      "action": "append_duplicate",
+      "source_record_id": "D012",
+      "source_row_id": 12,
+      "output_row_id": 91,
+      "output_position": 90,
+      "column": null,
+      "before": null,
+      "after": null,
+      "copied_from_output_row_id": 12,
+      "copied_row": {
+        "record_id": "D012",
+        "group": "A",
+        "site": "north",
+        "score": "83"
+      },
+      "reason": "duplicate_rows: append a full-row duplicate of source record D012 (all fields including record_id copied unchanged) at the end of the file"
+    },
+    {
+      "operation_index": 8,
+      "contamination": "duplicate_rows",
+      "action": "append_duplicate",
+      "source_record_id": "D080",
+      "source_row_id": 80,
+      "output_row_id": 92,
+      "output_position": 91,
+      "column": null,
+      "before": null,
+      "after": null,
+      "copied_from_output_row_id": 80,
+      "copied_row": {
+        "record_id": "D080",
+        "group": "B",
+        "site": "south",
+        "score": "63"
+      },
+      "reason": "duplicate_rows: append a full-row duplicate of source record D080 (all fields including record_id copied unchanged) at the end of the file"
+    }
+  ],
+  "baseline_rule_row_ids": {
+    "missing:score": [],
+    "conversion_failure:score": [],
+    "duplicate_row": [],
+    "duplicate_key:record_id": []
+  },
+  "injected_rule_row_ids": {
+    "missing:score": [
+      4,
+      22,
+      38,
+      51,
+      70
+    ],
+    "conversion_failure:score": [
+      9,
+      58
+    ],
+    "duplicate_row": [
+      91,
+      92
+    ],
+    "duplicate_key:record_id": [
+      12,
+      80,
+      91,
+      92
+    ]
+  },
+  "expected_rule_row_ids": {
+    "missing:score": [
+      4,
+      22,
+      38,
+      51,
+      70
+    ],
+    "conversion_failure:score": [
+      9,
+      58
+    ],
+    "duplicate_row": [
+      91,
+      92
+    ],
+    "duplicate_key:record_id": [
+      12,
+      80,
+      91,
+      92
+    ]
+  },
+  "removed_baseline_rule_row_ids": {
+    "missing:score": [],
+    "conversion_failure:score": [],
+    "duplicate_row": [],
+    "duplicate_key:record_id": []
+  },
+  "rule_key_convention": "column-scoped rules are keyed '<rule_id>:<column>' (e.g. missing:score, conversion_failure:score); the row-level duplicate_row rule has no column suffix; duplicate_key:record_id lists all participants. Lists are sorted ascending 1-based row_id values. IQR candidates are not truth.",
+  "row_id_convention": "row_id = 1-based data record position in injected.csv (header excluded); output_position = row_id - 1. record_id is the business ID column (D001..D090) and is different from row_id.",
+  "excluded_from_truth": [
+    "iqr_candidate",
+    "category_distribution",
+    "range_violation: no score bounds are configured for demo datasets"
+  ],
+  "iqr_candidates_not_truth": {
+    "note": "IQR candidates are statistical candidates, NOT injected errors. They are excluded from baseline/injected/expected rule row_id sets and from detection TP/FP/FN; the row ids below are diagnostics only.",
+    "is_injection_truth": false,
+    "clean_row_ids": [],
+    "injected_row_ids": []
+  },
+  "suggested_config": {
+    "group_col": "group",
+    "value_col": "score",
+    "group_a": "A",
+    "group_b": "B",
+    "stratum_col": "site",
+    "iqr_multiplier": 1.5,
+    "min_group_n": 5,
+    "zero_tolerance": 1e-09
+  },
+  "notes": [
+    "Synthetic demo data generated locally with fixed seed 42; no real people, no external source and no network access.",
+    "clean.csv: 90 rows, 2 groups, 3 sites; pooled score IQR fences are [58, 90] (IQR=8) and no row is outside, so clean.csv has no IQR candidates and no preset quality problems.",
+    "injected.csv: 90 original rows keep their positions; missing cells and the illegal value 'unknown' touch only original rows that are not duplication sources; rows 91-92 are full copies of clean rows 12 and 80 (all fields including record_id) appended at the end.",
+    "expected_rule_row_ids is the final rule result on injected.csv: missing:score=[4,22,38,51,70]; duplicate_row=[91,92] (successors only); duplicate_key:record_id=[12,80,91,92] (all participants); conversion_failure:score=[9,58].",
+    "baseline_rule_row_ids is evaluated on clean.csv and is empty for every tracked key; injected_rule_row_ids = expected - baseline and also equals expected here. There are no overlapping cell operations.",
+    "IQR candidates are NOT injection truth and never appear in the three rule row_id maps; see iqr_candidates_not_truth. No range bounds are configured for demo data, so range_violation is not a tracked demo key.",
+    "generated_at is null on purpose: no wall-clock timestamp or machine path is stored, so regenerating with the same code and seed is byte-identical."
+  ],
+  "generated_info": {
+    "generated_at": null,
+    "deterministic": true,
+    "note": "No timestamp is recorded; bytes are a pure function of the script version and seed."
+  },
+  "retrieved_info": {
+    "retrieved_at": null,
+    "note": "Synthetic data generated locally; no external source was retrieved."
+  }
+}

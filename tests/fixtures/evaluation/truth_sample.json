@@ -1,0 +1,31 @@
+{
+  "truth_version": "1.0",
+  "experiment_id": "student_mat__random_missing__p0.01__seed11",
+  "dataset": "uci_student_mat",
+  "source_sha256": "fixture-sha",
+  "contamination": "random_missing",
+  "nominal_proportion": 0.01,
+  "actual_proportion": 0.02,
+  "seed": 11,
+  "baseline_rule_row_ids": {
+    "missing:G3": [1, 2],
+    "duplicate_row": [4],
+    "duplicate_key:record_id": [4, 5],
+    "conversion_failure:G3": [],
+    "range_violation:G3": [3]
+  },
+  "injected_rule_row_ids": {
+    "missing:G3": [6, 7],
+    "duplicate_row": [8],
+    "duplicate_key:record_id": [8, 9],
+    "conversion_failure:G3": [],
+    "range_violation:G3": []
+  },
+  "expected_rule_row_ids": {
+    "missing:G3": [1, 2, 6, 7],
+    "duplicate_row": [4, 8],
+    "duplicate_key:record_id": [4, 5, 8, 9],
+    "conversion_failure:G3": [],
+    "range_violation:G3": [3]
+  }
+}
