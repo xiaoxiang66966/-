@@ -1,4 +1,9 @@
-"""Tests for dataprism.quality.inspect_dataset: six rules, denominators, skips and parameters."""
+"""Tests for dataprism.quality.inspect_dataset.
+
+Covers all six rules, their denominators/row_ids/parameters, skip paths,
+JSON-safety of parameters, input validation and cross-module integration with
+load_csv/apply_schema.
+"""
 from __future__ import annotations
 
 import json
@@ -14,59 +19,74 @@ from dataprism.schema import apply_schema
 ANY = object()
 
 
-def _raw_frame(records: dict[str, list]) -> pd.DataFrame:
-    length = len(next(iter(records.values())))
-    for column, values in records.items():
+# --------------------------------------------------------------------------- #
+# Helpers
+# --------------------------------------------------------------------------- #
+
+
+def make_raw(columns: dict[str, list]) -> pd.DataFrame:
+    """Build a raw frame with a 1-based row_id index and consistent lengths."""
+    length = len(next(iter(columns.values())))
+    for name, values in columns.items():
         if len(values) != length:
-            raise AssertionError(f"fixture column {column!r} has inconsistent length")
-    return pd.DataFrame(
-        records, index=pd.Index(range(1, length + 1), name="row_id")
-    )
+            raise AssertionError(f"column {name!r} has inconsistent length")
+    return pd.DataFrame(columns, index=pd.Index(range(1, length + 1), name="row_id"))
 
 
-def _run(records, schema):
-    raw = _raw_frame(records)
+def inspect_manual(columns: dict[str, list], schema):
+    raw = make_raw(columns)
     typed, conversion = apply_schema(raw, schema)
     issues = inspect_dataset(raw, typed, schema)
     return raw, typed, conversion, issues
 
 
-def _run_csv(text, schema, options=None):
+def inspect_csv(text: str, schema, options: CsvOptions | None = None):
     loaded = load_csv(
-        text.encode("utf-8"), "quality.csv", options if options is not None else CsvOptions()
+        text.encode("utf-8"),
+        "quality.csv",
+        options if options is not None else CsvOptions(),
     )
     typed, conversion = apply_schema(loaded.raw_df, schema)
     issues = inspect_dataset(loaded.raw_df, typed, schema)
     return loaded.raw_df, typed, conversion, issues
 
 
-def _find(issues, rule_id, column=ANY):
+def pick(issues, rule_id: str, column=ANY):
     matches = [
         issue
         for issue in issues
         if issue.rule_id == rule_id and (column is ANY or issue.column == column)
     ]
     if len(matches) != 1:
-        found = [(issue.rule_id, issue.column) for issue in issues]
         raise AssertionError(
-            f"expected exactly one {rule_id!r}/{column!r} issue, found {len(matches)} in {found}"
+            f"expected one {rule_id!r}/{column!r} issue, found {len(matches)}"
         )
     return matches[0]
 
 
-def _rule_ids(issues):
+def rules(issues) -> list[str]:
     return [issue.rule_id for issue in issues]
 
 
-class MissingTests(unittest.TestCase):
-    def test_missing_issue_for_every_column_including_zero_missing(self):
+def assert_strict_json(test: unittest.TestCase, value) -> None:
+    """Parameters must round-trip strict JSON without NaN/Infinity."""
+    json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+# --------------------------------------------------------------------------- #
+# missing
+# --------------------------------------------------------------------------- #
+
+
+class MissingRuleTests(unittest.TestCase):
+    def test_every_column_gets_a_missing_issue_including_zero_missing(self):
         schema = [
             ColumnSpec("group", "categorical"),
             ColumnSpec("score", "numeric"),
             ColumnSpec("note", "categorical"),
             ColumnSpec("record_id", "id"),
         ]
-        raw, typed, conversion, issues = _run(
+        _, _, _, issues = inspect_manual(
             {
                 "group": ["A", "A", "B", "B"],
                 "score": ["10", "", "  ", "20"],
@@ -76,59 +96,111 @@ class MissingTests(unittest.TestCase):
             schema,
         )
         missing = [issue for issue in issues if issue.rule_id == "missing"]
-        self.assertEqual([issue.column for issue in missing], ["group", "score", "note", "record_id"])
-        self.assertEqual(_rule_ids(issues)[:4], ["missing"] * 4)
+        self.assertEqual(
+            [issue.column for issue in missing],
+            ["group", "score", "note", "record_id"],
+        )
+        self.assertEqual(rules(issues)[:4], ["missing"] * 4)
 
-        group = _find(issues, "missing", "group")
+        group = pick(issues, "missing", "group")
         self.assertEqual(group.count, 0)
         self.assertEqual(group.denominator, 4)
         self.assertEqual(group.row_ids, [])
         self.assertEqual(group.severity, "info")
-        self.assertEqual(group.parameters["ratio"], 0.0)
         self.assertEqual(group.parameters["missing_count"], 0)
+        self.assertEqual(group.parameters["ratio"], 0.0)
 
-        score = _find(issues, "missing", "score")
+        score = pick(issues, "missing", "score")
         self.assertEqual(score.count, 2)
         self.assertEqual(score.denominator, 4)
         self.assertEqual(score.row_ids, [2, 3])
         self.assertEqual(score.severity, "warning")
         self.assertAlmostEqual(score.parameters["ratio"], 0.5)
 
-        note = _find(issues, "missing", "note")
+        note = pick(issues, "missing", "note")
         self.assertEqual(note.count, 2)
         self.assertEqual(note.row_ids, [2, 4])
 
-        record_id = _find(issues, "missing", "record_id")
+        record_id = pick(issues, "missing", "record_id")
         self.assertEqual(record_id.count, 0)
         self.assertEqual(record_id.row_ids, [])
 
-    def test_missing_uses_normalised_missing_tokens_and_default_preserves_NA(self):
+    def test_default_and_configured_missing_tokens(self):
         schema = [ColumnSpec("label", "categorical")]
         text = "label\nNA\nna\nN/A\nNA\n?\n"
-        raw, typed, conversion, default_issues = _run_csv(text, schema)
-        default_missing = _find(default_issues, "missing", "label")
-        # "NA" / "?" / "N/A" are ordinary category text unless configured as tokens.
+        _, _, _, default_issues = inspect_csv(text, schema)
+        default_missing = pick(default_issues, "missing", "label")
+        # NA / ? / N/A are ordinary category text unless configured as tokens.
         self.assertEqual(default_missing.count, 0)
         self.assertEqual(default_missing.row_ids, [])
         self.assertEqual(default_missing.denominator, 5)
 
-        raw2, typed2, conversion2, token_issues = _run_csv(
+        _, _, _, token_issues = inspect_csv(
             text, schema, CsvOptions(missing_tokens=("NA", "?"))
         )
-        token_missing = _find(token_issues, "missing", "label")
+        token_missing = pick(token_issues, "missing", "label")
         self.assertEqual(token_missing.count, 3)
         self.assertEqual(token_missing.row_ids, [1, 4, 5])
         self.assertEqual(token_missing.denominator, 5)
 
+    def test_missing_is_separate_from_conversion_failure(self):
+        text = (
+            "record_id,group,score,note\n"
+            "001,A,10,ok\n"
+            "002,A,, \n"
+            "003,B,unknown,\n"
+            "004,B,inf,hello\n"
+            "005,A,30,NA\n"
+        )
+        schema = [
+            ColumnSpec("record_id", "id"),
+            ColumnSpec("group", "categorical"),
+            ColumnSpec("score", "numeric"),
+            ColumnSpec("note", "categorical"),
+        ]
+        raw, typed, conversion, issues = inspect_csv(
+            text, schema, CsvOptions(missing_tokens=("NA", "hello"))
+        )
+        self.assertEqual(raw.index.tolist(), [1, 2, 3, 4, 5])
+        self.assertEqual(raw.index.name, "row_id")
+        self.assertTrue(pd.isna(raw.at[2, "score"]))
+        self.assertIs(raw.at[5, "note"], pd.NA)
 
-class DuplicateRowTests(unittest.TestCase):
-    def test_duplicate_row_ignores_index_and_lists_later_duplicates_only(self):
+        missing_score = pick(issues, "missing", "score")
+        self.assertEqual(missing_score.count, 1)
+        self.assertEqual(missing_score.denominator, 5)
+        self.assertEqual(missing_score.row_ids, [2])
+
+        missing_note = pick(issues, "missing", "note")
+        self.assertEqual(missing_note.count, 4)
+        self.assertEqual(missing_note.row_ids, [2, 3, 4, 5])
+
+        missing_id = pick(issues, "missing", "record_id")
+        self.assertEqual(missing_id.count, 0)
+        self.assertEqual(missing_id.denominator, 5)
+        self.assertEqual(missing_id.row_ids, [])
+
+        conv_score = pick(conversion, "conversion_failure", "score")
+        self.assertEqual(conv_score.count, 2)
+        self.assertEqual(conv_score.denominator, 4)
+        self.assertEqual(conv_score.row_ids, [3, 4])
+        self.assertNotIn("conversion_failure", rules(issues))
+        self.assertTrue(set(conv_score.row_ids).isdisjoint(missing_score.row_ids))
+
+
+# --------------------------------------------------------------------------- #
+# duplicate_row
+# --------------------------------------------------------------------------- #
+
+
+class DuplicateRowRuleTests(unittest.TestCase):
+    def test_later_duplicates_only_and_first_occurrence_kept(self):
         schema = [
             ColumnSpec("group", "categorical"),
             ColumnSpec("score", "numeric"),
             ColumnSpec("note", "categorical"),
         ]
-        raw, typed, conversion, issues = _run(
+        _, _, _, issues = inspect_manual(
             {
                 "group": ["A", "A", "A", "B", "A"],
                 "score": ["10", "10", "10", "20", "10"],
@@ -136,60 +208,87 @@ class DuplicateRowTests(unittest.TestCase):
             },
             schema,
         )
-        issue = _find(issues, "duplicate_row")
+        issue = pick(issues, "duplicate_row")
         self.assertIsNone(issue.column)
         self.assertEqual(issue.count, 2)
         self.assertEqual(issue.denominator, 5)
-        self.assertEqual(issue.row_ids, [2, 5])  # first occurrence row 1 is kept
+        self.assertEqual(issue.row_ids, [2, 5])
         self.assertEqual(issue.severity, "warning")
         self.assertAlmostEqual(issue.parameters["ratio"], 0.4)
         self.assertEqual(issue.parameters["duplicate_count"], 2)
         self.assertEqual(issue.parameters["deletable_count"], 2)
         self.assertEqual(issue.parameters["keep"], "first")
+        self.assertEqual(issue.parameters["total_rows"], 5)
 
-    def test_duplicate_row_ignores_index_labels(self):
+    def test_index_labels_are_ignored(self):
         raw = pd.DataFrame(
             {"score": ["10", "10", "20"]},
             index=pd.Index([3, 9, 12], name="row_id"),
         )
-        typed, _ = apply_schema(raw, [ColumnSpec("score", "numeric")])
-        issues = inspect_dataset(raw, typed, [ColumnSpec("score", "numeric")])
-        issue = _find(issues, "duplicate_row")
+        schema = [ColumnSpec("score", "numeric")]
+        typed, _ = apply_schema(raw, schema)
+        issue = pick(inspect_dataset(raw, typed, schema), "duplicate_row")
         self.assertEqual(issue.row_ids, [9])
         self.assertEqual(issue.count, 1)
         self.assertEqual(issue.denominator, 3)
 
-    def test_duplicate_row_detects_all_missing_rows_as_identical(self):
-        raw, typed, conversion, issues = _run_csv(
+    def test_all_missing_rows_are_identical_duplicates(self):
+        _, _, _, issues = inspect_csv(
             "a,b\n,\n,\n1,2\n",
             [ColumnSpec("a", "categorical"), ColumnSpec("b", "categorical")],
         )
-        issue = _find(issues, "duplicate_row")
+        issue = pick(issues, "duplicate_row")
         self.assertEqual(issue.count, 1)
         self.assertEqual(issue.row_ids, [2])
         self.assertEqual(issue.denominator, 3)
 
-    def test_duplicate_row_compares_raw_cells_not_typed_values(self):
-        # "10" and "10.0" both type to 10.0 but are different raw rows.
-        raw, typed, conversion, issues = _run_csv(
+    def test_raw_cells_not_typed_values_are_compared(self):
+        raw, typed, _, issues = inspect_csv(
             "group,score\nA,10\nA,10.0\n",
             [ColumnSpec("group", "categorical"), ColumnSpec("score", "numeric")],
         )
         self.assertEqual(typed["score"].tolist(), [10.0, 10.0])
-        issue = _find(issues, "duplicate_row")
+        issue = pick(issues, "duplicate_row")
         self.assertEqual(issue.count, 0)
         self.assertEqual(issue.row_ids, [])
         self.assertEqual(issue.severity, "info")
 
+    def test_contract_keeps_first_of_three_identical_rows(self):
+        text = (
+            "record_id,group,score,note\n"
+            "001,A,10,x\n"
+            "001,A,10,x\n"
+            "002,B,20,y\n"
+            "001,A,10,x\n"
+        )
+        schema = [
+            ColumnSpec("record_id", "id"),
+            ColumnSpec("group", "categorical"),
+            ColumnSpec("score", "numeric"),
+            ColumnSpec("note", "categorical"),
+        ]
+        _, _, _, issues = inspect_csv(text, schema)
+        duplicate = pick(issues, "duplicate_row")
+        self.assertEqual(duplicate.count, 2)
+        self.assertEqual(duplicate.denominator, 4)
+        self.assertEqual(duplicate.row_ids, [2, 4])
+        self.assertIsNone(duplicate.column)
+        assert_strict_json(self, duplicate.parameters)
 
-class DuplicateKeyTests(unittest.TestCase):
-    def test_duplicate_key_lists_all_participants_and_excludes_missing_ids(self):
+
+# --------------------------------------------------------------------------- #
+# duplicate_key
+# --------------------------------------------------------------------------- #
+
+
+class DuplicateKeyRuleTests(unittest.TestCase):
+    def test_lists_all_participants_and_excludes_missing_ids(self):
         schema = [
             ColumnSpec("record_id", "id"),
             ColumnSpec("group", "categorical"),
             ColumnSpec("score", "numeric"),
         ]
-        raw, typed, conversion, issues = _run(
+        _, _, _, issues = inspect_manual(
             {
                 "record_id": ["A1", "A2", "A1", pd.NA, "A2", "B1", "A1"],
                 "group": ["A", "A", "B", "A", "B", "A", "B"],
@@ -197,27 +296,27 @@ class DuplicateKeyTests(unittest.TestCase):
             },
             schema,
         )
-        issue = _find(issues, "duplicate_key", "record_id")
+        issue = pick(issues, "duplicate_key", "record_id")
         self.assertEqual(issue.severity, "warning")
         self.assertEqual(issue.count, 5)
-        self.assertEqual(issue.denominator, 6)  # six non-missing IDs
-        self.assertEqual(issue.row_ids, [1, 2, 3, 5, 7])  # includes first occurrences
+        self.assertEqual(issue.denominator, 6)
+        self.assertEqual(issue.row_ids, [1, 2, 3, 5, 7])
         self.assertNotIn(4, issue.row_ids)
         self.assertEqual(issue.parameters["duplicate_groups"], 2)
         self.assertEqual(issue.parameters["duplicate_record_count"], 5)
         self.assertEqual(issue.parameters["non_missing_count"], 6)
         self.assertEqual(issue.parameters["total_rows"], 7)
         self.assertAlmostEqual(issue.parameters["ratio"], 5 / 6)
-        self.assertFalse(issue.parameters["skipped"])
+        self.assertIs(issue.parameters["skipped"], False)
         self.assertIsNone(issue.parameters["reason"])
 
-    def test_duplicate_key_uses_trimmed_typed_ids_and_keeps_leading_zeros(self):
+    def test_trimmed_typed_ids_and_leading_zeros(self):
         schema = [
             ColumnSpec("record_id", "id"),
             ColumnSpec("group", "categorical"),
             ColumnSpec("score", "numeric"),
         ]
-        raw, typed, conversion, issues = _run(
+        _, _, _, issues = inspect_manual(
             {
                 "record_id": [" A1 ", "A1", "01", "001"],
                 "group": ["A", "B", "A", "B"],
@@ -225,20 +324,19 @@ class DuplicateKeyTests(unittest.TestCase):
             },
             schema,
         )
-        issue = _find(issues, "duplicate_key", "record_id")
-        # " A1 " and "A1" are the same canonical ID; "01" and "001" stay distinct.
+        issue = pick(issues, "duplicate_key", "record_id")
         self.assertEqual(issue.row_ids, [1, 2])
         self.assertEqual(issue.count, 2)
         self.assertEqual(issue.denominator, 4)
         self.assertEqual(issue.parameters["duplicate_groups"], 1)
 
-    def test_every_id_column_is_checked_separately(self):
+    def test_each_id_column_is_checked_separately(self):
         schema = [
             ColumnSpec("id_a", "id"),
             ColumnSpec("id_b", "id"),
             ColumnSpec("score", "numeric"),
         ]
-        raw, typed, conversion, issues = _run(
+        _, _, _, issues = inspect_manual(
             {
                 "id_a": ["1", "1", "2"],
                 "id_b": ["x", "y", "x"],
@@ -253,9 +351,9 @@ class DuplicateKeyTests(unittest.TestCase):
         self.assertEqual(key_issues[1].row_ids, [1, 3])
         self.assertEqual(key_issues[1].denominator, 3)
 
-    def test_duplicate_key_skipped_info_when_no_id_columns(self):
+    def test_no_id_columns_returns_one_skipped_info(self):
         schema = [ColumnSpec("group", "categorical"), ColumnSpec("score", "numeric")]
-        raw, typed, conversion, issues = _run(
+        _, _, _, issues = inspect_manual(
             {"group": ["A", "B"], "score": ["10", "20"]}, schema
         )
         key_issues = [issue for issue in issues if issue.rule_id == "duplicate_key"]
@@ -268,16 +366,17 @@ class DuplicateKeyTests(unittest.TestCase):
         self.assertEqual(issue.row_ids, [])
         self.assertIs(issue.parameters["skipped"], True)
         self.assertTrue(issue.parameters["reason"])
+        self.assertIn("id", str(issue.parameters["reason"]).lower())
         self.assertIsNone(issue.parameters["ratio"])
         self.assertEqual(issue.parameters["id_columns"], [])
 
-    def test_duplicate_key_all_missing_id_column_has_zero_denominator(self):
+    def test_all_missing_id_column_has_zero_denominator(self):
         schema = [
             ColumnSpec("record_id", "id"),
             ColumnSpec("group", "categorical"),
             ColumnSpec("score", "numeric"),
         ]
-        raw, typed, conversion, issues = _run(
+        _, _, _, issues = inspect_manual(
             {
                 "record_id": [pd.NA, "", "   "],
                 "group": ["A", "B", "A"],
@@ -285,31 +384,53 @@ class DuplicateKeyTests(unittest.TestCase):
             },
             schema,
         )
-        issue = _find(issues, "duplicate_key", "record_id")
+        issue = pick(issues, "duplicate_key", "record_id")
         self.assertEqual(issue.count, 0)
         self.assertEqual(issue.denominator, 0)
         self.assertEqual(issue.row_ids, [])
         self.assertEqual(issue.severity, "info")
-        # The rule was executed for the ID column; only the ratio is not
-        # computable because there are no non-missing IDs.
         self.assertIs(issue.parameters["skipped"], False)
         self.assertIsNone(issue.parameters["reason"])
         self.assertIsNone(issue.parameters["ratio"])
         self.assertEqual(issue.parameters["non_missing_count"], 0)
         self.assertIn("分母为 0", issue.message)
 
-
-class IqrTests(unittest.TestCase):
-    def _single_numeric(self, values, minimum=None, maximum=None):
-        spec = ColumnSpec("score", "numeric", minimum, maximum)
-        return _run({"score": values}, [spec])
-
-    def test_iqr_uses_linear_quantiles_and_flags_strict_outliers(self):
-        raw, typed, conversion, issues = self._single_numeric(
-            ["1", "2", "3", "4", "5", "100"]
+    def test_contract_missing_ids_do_not_participate(self):
+        text = (
+            "record_id,group,score\n"
+            "001,A,10\n"
+            "002,A,20\n"
+            "001,B,30\n"
+            ",A,40\n"
+            ",B,50\n"
+            "003,A,60\n"
         )
-        issue = _find(issues, "iqr_candidate", "score")
-        self.assertFalse(issue.parameters["skipped"])
+        schema = [
+            ColumnSpec("record_id", "id"),
+            ColumnSpec("group", "categorical"),
+            ColumnSpec("score", "numeric"),
+        ]
+        _, _, _, issues = inspect_csv(text, schema, CsvOptions(missing_tokens=("NA",)))
+        key = pick(issues, "duplicate_key", "record_id")
+        self.assertEqual(key.count, 2)
+        self.assertEqual(key.row_ids, [1, 3])
+        self.assertEqual(key.denominator, 4)
+
+
+# --------------------------------------------------------------------------- #
+# iqr_candidate
+# --------------------------------------------------------------------------- #
+
+
+class IqrRuleTests(unittest.TestCase):
+    def run_single(self, values, minimum=None, maximum=None):
+        spec = ColumnSpec("score", "numeric", minimum, maximum)
+        return inspect_manual({"score": values}, [spec])
+
+    def test_linear_quantiles_and_strict_outliers(self):
+        _, _, _, issues = self.run_single(["1", "2", "3", "4", "5", "100"])
+        issue = pick(issues, "iqr_candidate", "score")
+        self.assertIs(issue.parameters["skipped"], False)
         self.assertEqual(issue.parameters["n"], 6)
         self.assertEqual(issue.parameters["q1"], 2.25)
         self.assertEqual(issue.parameters["q3"], 4.75)
@@ -324,11 +445,9 @@ class IqrTests(unittest.TestCase):
         self.assertAlmostEqual(issue.parameters["ratio"], 1 / 6)
         self.assertEqual(issue.parameters["candidate_count"], 1)
 
-    def test_iqr_flags_both_low_and_high_outliers_in_row_order(self):
-        raw, typed, conversion, issues = self._single_numeric(
-            ["1", "2", "3", "4", "5", "100", "-100"]
-        )
-        issue = _find(issues, "iqr_candidate", "score")
+    def test_low_and_high_outliers_in_row_order(self):
+        _, _, _, issues = self.run_single(["1", "2", "3", "4", "5", "100", "-100"])
+        issue = pick(issues, "iqr_candidate", "score")
         self.assertEqual(issue.parameters["q1"], 1.5)
         self.assertEqual(issue.parameters["q3"], 4.5)
         self.assertEqual(issue.parameters["iqr"], 3.0)
@@ -338,51 +457,46 @@ class IqrTests(unittest.TestCase):
         self.assertEqual(issue.count, 2)
         self.assertEqual(issue.denominator, 7)
 
-    def test_values_exactly_on_iqr_bounds_are_kept_but_strict_violations_flagged(self):
-        # n=5: Q1=10, Q3=20, IQR=10, bounds [-5, 35]; both endpoints sit on bounds.
-        _, _, _, issues = self._single_numeric(["-5", "10", "15", "20", "35"])
-        boundary = _find(issues, "iqr_candidate", "score")
-        self.assertFalse(boundary.parameters["skipped"])
+    def test_values_on_bounds_are_kept(self):
+        _, _, _, issues = self.run_single(["-5", "10", "15", "20", "35"])
+        boundary = pick(issues, "iqr_candidate", "score")
+        self.assertIs(boundary.parameters["skipped"], False)
         self.assertEqual(boundary.count, 0)
         self.assertEqual(boundary.row_ids, [])
         self.assertEqual(boundary.severity, "info")
         self.assertEqual(boundary.parameters["lower"], -5.0)
         self.assertEqual(boundary.parameters["upper"], 35.0)
 
-        _, _, _, low_issues = self._single_numeric(["-5.0001", "10", "15", "20", "35"])
-        low = _find(low_issues, "iqr_candidate", "score")
+        _, _, _, low_issues = self.run_single(["-5.0001", "10", "15", "20", "35"])
+        low = pick(low_issues, "iqr_candidate", "score")
         self.assertEqual(low.row_ids, [1])
         self.assertEqual(low.count, 1)
         self.assertEqual(low.parameters["lower"], -5.0)
 
-        _, _, _, high_issues = self._single_numeric(["-5", "10", "15", "20", "35.0001"])
-        high = _find(high_issues, "iqr_candidate", "score")
+        _, _, _, high_issues = self.run_single(["-5", "10", "15", "20", "35.0001"])
+        high = pick(high_issues, "iqr_candidate", "score")
         self.assertEqual(high.row_ids, [5])
         self.assertEqual(high.count, 1)
 
-    def test_iqr_skipped_when_fewer_than_four_valid_values(self):
-        raw, typed, conversion, issues = self._single_numeric(["1", "2", "3", "bad", ""])
-        issue = _find(issues, "iqr_candidate", "score")
+    def test_skipped_when_fewer_than_four_valid_values(self):
+        _, _, _, issues = self.run_single(["1", "2", "3", "bad", ""])
+        issue = pick(issues, "iqr_candidate", "score")
         self.assertIs(issue.parameters["skipped"], True)
         self.assertEqual(issue.severity, "info")
         self.assertEqual(issue.count, 0)
-        self.assertEqual(issue.denominator, 3)  # finite valid values only
+        self.assertEqual(issue.denominator, 3)
         self.assertEqual(issue.parameters["n"], 3)
         self.assertEqual(issue.row_ids, [])
-        self.assertTrue(issue.parameters["reason"])
         self.assertIn("4", issue.parameters["reason"])
-        self.assertIsNone(issue.parameters["q1"])
-        self.assertIsNone(issue.parameters["q3"])
-        self.assertIsNone(issue.parameters["iqr"])
-        self.assertIsNone(issue.parameters["lower"])
-        self.assertIsNone(issue.parameters["upper"])
+        for key in ("q1", "q3", "iqr", "lower", "upper"):
+            self.assertIsNone(issue.parameters[key])
         self.assertEqual(issue.parameters["multiplier"], 1.5)
         self.assertEqual(issue.parameters["ratio"], 0.0)
         self.assertEqual(issue.parameters["candidate_count"], 0)
 
-    def test_iqr_all_missing_numeric_column_has_zero_denominator(self):
-        raw, typed, conversion, issues = self._single_numeric([pd.NA, "", "   "])
-        issue = _find(issues, "iqr_candidate", "score")
+    def test_all_missing_column_has_zero_denominator(self):
+        _, _, _, issues = self.run_single([pd.NA, "", "   "])
+        issue = pick(issues, "iqr_candidate", "score")
         self.assertIs(issue.parameters["skipped"], True)
         self.assertEqual(issue.severity, "info")
         self.assertEqual(issue.count, 0)
@@ -392,9 +506,9 @@ class IqrTests(unittest.TestCase):
         self.assertEqual(issue.row_ids, [])
         self.assertTrue(issue.parameters["reason"])
 
-    def test_iqr_runs_with_exactly_four_valid_values(self):
-        raw, typed, conversion, issues = self._single_numeric(["1", "2", "3", "4"])
-        issue = _find(issues, "iqr_candidate", "score")
+    def test_runs_with_exactly_four_valid_values(self):
+        _, _, _, issues = self.run_single(["1", "2", "3", "4"])
+        issue = pick(issues, "iqr_candidate", "score")
         self.assertIs(issue.parameters["skipped"], False)
         self.assertEqual(issue.parameters["n"], 4)
         self.assertEqual(issue.parameters["q1"], 1.75)
@@ -405,10 +519,9 @@ class IqrTests(unittest.TestCase):
         self.assertEqual(issue.severity, "info")
         self.assertEqual(issue.denominator, 4)
 
-    def test_iqr_skipped_when_iqr_is_zero(self):
-        # [5,5,5,5,5,100]: Q1=Q3=5 -> IQR=0; the extreme value is NOT flagged.
-        _, _, _, issues = self._single_numeric(["5", "5", "5", "5", "5", "100"])
-        issue = _find(issues, "iqr_candidate", "score")
+    def test_skipped_when_iqr_is_zero(self):
+        _, _, _, issues = self.run_single(["5", "5", "5", "5", "5", "100"])
+        issue = pick(issues, "iqr_candidate", "score")
         self.assertIs(issue.parameters["skipped"], True)
         self.assertEqual(issue.severity, "info")
         self.assertEqual(issue.count, 0)
@@ -418,14 +531,15 @@ class IqrTests(unittest.TestCase):
         self.assertEqual(issue.parameters["q1"], 5.0)
         self.assertEqual(issue.parameters["q3"], 5.0)
         self.assertEqual(issue.parameters["iqr"], 0.0)
-        self.assertTrue(issue.parameters["reason"])
+        self.assertEqual(issue.parameters["lower"], 5.0)
+        self.assertEqual(issue.parameters["upper"], 5.0)
         self.assertIn("IQR", issue.parameters["reason"])
 
-    def test_iqr_does_not_skip_a_two_group_split_with_nonzero_iqr(self):
-        _, _, _, issues = self._single_numeric(
+    def test_two_group_split_with_nonzero_iqr_is_not_skipped(self):
+        _, _, _, issues = self.run_single(
             ["10", "10", "10", "10", "20", "20", "20", "20"]
         )
-        issue = _find(issues, "iqr_candidate", "score")
+        issue = pick(issues, "iqr_candidate", "score")
         self.assertIs(issue.parameters["skipped"], False)
         self.assertEqual(issue.parameters["n"], 8)
         self.assertEqual(issue.parameters["q1"], 10.0)
@@ -433,33 +547,100 @@ class IqrTests(unittest.TestCase):
         self.assertEqual(issue.parameters["iqr"], 10.0)
         self.assertEqual(issue.count, 0)
 
-    def test_iqr_excludes_missing_and_conversion_failures_from_denominator(self):
-        raw, typed, conversion, issues = self._single_numeric(
-            ["1", "2", "3", "4", "bad", ""]
-        )
-        issue = _find(issues, "iqr_candidate", "score")
+    def test_excludes_missing_and_conversion_failures_from_denominator(self):
+        _, _, conversion, issues = self.run_single(["1", "2", "3", "4", "bad", ""])
+        issue = pick(issues, "iqr_candidate", "score")
         self.assertIs(issue.parameters["skipped"], False)
         self.assertEqual(issue.denominator, 4)
         self.assertEqual(issue.parameters["n"], 4)
         self.assertEqual(issue.parameters["q1"], 1.75)
         self.assertEqual(issue.parameters["q3"], 3.25)
         self.assertEqual(issue.count, 0)
-        # conversion_failure is produced by apply_schema, never by inspect_dataset.
         self.assertEqual([item.column for item in conversion], ["score"])
         self.assertEqual(conversion[0].row_ids, [5])
         self.assertEqual(conversion[0].denominator, 5)
-        self.assertNotIn("conversion_failure", _rule_ids(issues))
+        self.assertNotIn("conversion_failure", rules(issues))
+
+    def test_contract_linear_quantiles_on_csv(self):
+        text = "record_id,group,score\n" + "".join(
+            f"{index:03d},A,{value}\n"
+            for index, value in enumerate([0, 10, 20, 30, 40, 100], start=1)
+        )
+        schema = [
+            ColumnSpec("record_id", "id"),
+            ColumnSpec("group", "categorical"),
+            ColumnSpec("score", "numeric"),
+        ]
+        _, typed, _, issues = inspect_csv(text, schema)
+        issue = pick(issues, "iqr_candidate", "score")
+        values = pd.to_numeric(typed["score"])
+        q1, q3 = values.quantile([0.25, 0.75], interpolation="linear")
+        iqr = float(q3 - q1)
+        lower = float(q1) - 1.5 * iqr
+        upper = float(q3) + 1.5 * iqr
+        self.assertAlmostEqual(issue.parameters["q1"], float(q1))
+        self.assertAlmostEqual(issue.parameters["q3"], float(q3))
+        self.assertAlmostEqual(issue.parameters["lower"], lower)
+        self.assertAlmostEqual(issue.parameters["upper"], upper)
+        expected = [
+            int(row_id)
+            for row_id, value in values.items()
+            if value < lower or value > upper
+        ]
+        self.assertEqual(issue.row_ids, expected)
+        self.assertEqual(issue.count, len(expected))
+        self.assertEqual(issue.denominator, len(values))
+        self.assertIs(issue.parameters["skipped"], False)
+        self.assertAlmostEqual(issue.parameters["multiplier"], 1.5)
+
+    def test_contract_skip_reasons_and_all_missing_denominator(self):
+        schema = [
+            ColumnSpec("record_id", "id"),
+            ColumnSpec("group", "categorical"),
+            ColumnSpec("score", "numeric"),
+        ]
+        for values, fragment in (
+            ([1, 2, 3], "4"),
+            ([10, 10, 10, 10, 10, 10, 10, 20], "IQR"),
+        ):
+            text = "record_id,group,score\n" + "".join(
+                f"{index:03d},A,{value}\n" for index, value in enumerate(values, start=1)
+            )
+            _, _, _, issues = inspect_csv(text, schema)
+            issue = pick(issues, "iqr_candidate", "score")
+            self.assertEqual(issue.count, 0)
+            self.assertEqual(issue.row_ids, [])
+            self.assertIs(issue.parameters["skipped"], True)
+            self.assertIn(
+                fragment, str(issue.parameters["reason"]) + issue.message
+            )
+            self.assertEqual(issue.denominator, len(values))
+
+        text = "record_id,score\n001,\n002,\n"
+        _, _, conversion, issues = inspect_csv(
+            text, [ColumnSpec("record_id", "id"), ColumnSpec("score", "numeric")]
+        )
+        issue = pick(issues, "iqr_candidate", "score")
+        self.assertEqual(issue.denominator, 0)
+        self.assertEqual(issue.count, 0)
+        self.assertIs(issue.parameters["skipped"], True)
+        conv = pick(conversion, "conversion_failure", "score")
+        self.assertEqual(conv.count, 0)
+        self.assertEqual(conv.denominator, 0)
 
 
-class CategoryDistributionTests(unittest.TestCase):
-    def test_tie_order_missing_count_and_fixed_parameters(self):
-        raw, typed, conversion, issues = _run(
-            {
-                "label": ["b", " a ", "a", "b", "c", pd.NA, "NA"],
-            },
+# --------------------------------------------------------------------------- #
+# category_distribution
+# --------------------------------------------------------------------------- #
+
+
+class CategoryDistributionRuleTests(unittest.TestCase):
+    def test_tie_order_missing_count_and_parameters(self):
+        _, _, _, issues = inspect_manual(
+            {"label": ["b", " a ", "a", "b", "c", pd.NA, "NA"]},
             [ColumnSpec("label", "categorical")],
         )
-        issue = _find(issues, "category_distribution", "label")
+        issue = pick(issues, "category_distribution", "label")
         self.assertEqual(issue.severity, "info")
         self.assertEqual(issue.row_ids, [])
         self.assertEqual(issue.count, 6)
@@ -479,19 +660,17 @@ class CategoryDistributionTests(unittest.TestCase):
         self.assertEqual(params["displayed_categories"], 20)
         self.assertIs(params["truncated"], False)
         self.assertEqual(params["chart_categories"], params["categories"])
-        self.assertEqual(len(params["categories"]), 4)
         self.assertIn("类别", issue.message)
-        # every category entry is JSON-safe and holds plain str/int
         for item in params["categories"]:
             self.assertIsInstance(item["value"], str)
             self.assertIs(type(item["count"]), int)
-        json.dumps(params, ensure_ascii=False, allow_nan=False)
+        assert_strict_json(self, params)
 
-    def test_leading_zero_category_labels_stay_strings(self):
-        _, _, _, issues = _run(
+    def test_leading_zero_labels_stay_strings(self):
+        _, _, _, issues = inspect_manual(
             {"label": ["01", "1", "01"]}, [ColumnSpec("label", "categorical")]
         )
-        issue = _find(issues, "category_distribution", "label")
+        issue = pick(issues, "category_distribution", "label")
         self.assertEqual(
             issue.parameters["categories"],
             [{"value": "01", "count": 2}, {"value": "1", "count": 1}],
@@ -502,9 +681,10 @@ class CategoryDistributionTests(unittest.TestCase):
 
     def test_exactly_20_categories_are_not_truncated(self):
         values = [f"c{i:02d}" for i in range(20)]
-        _, _, _, issues = _run({"label": values}, [ColumnSpec("label", "categorical")])
-        issue = _find(issues, "category_distribution", "label")
-        params = issue.parameters
+        _, _, _, issues = inspect_manual(
+            {"label": values}, [ColumnSpec("label", "categorical")]
+        )
+        params = pick(issues, "category_distribution", "label").parameters
         self.assertEqual(params["total_categories"], 20)
         self.assertEqual(params["displayed_categories"], 20)
         self.assertIs(params["truncated"], False)
@@ -515,15 +695,16 @@ class CategoryDistributionTests(unittest.TestCase):
         self.assertEqual(params["missing_count"], 0)
         self.assertNotIn("其他", [item["value"] for item in params["chart_categories"]])
 
-    def test_more_than_20_categories_returns_first_20_plus_other_but_keeps_all(self):
+    def test_more_than_20_categories_keeps_all_and_adds_other(self):
         values = []
         for i in range(1, 26):
             values.extend([f"cat{i:02d}"] * (26 - i))
         self.assertEqual(len(values), 325)
-        _, _, _, issues = _run({"label": values}, [ColumnSpec("label", "categorical")])
-        issue = _find(issues, "category_distribution", "label")
+        _, _, _, issues = inspect_manual(
+            {"label": values}, [ColumnSpec("label", "categorical")]
+        )
+        issue = pick(issues, "category_distribution", "label")
         params = issue.parameters
-
         self.assertEqual(issue.count, 325)
         self.assertEqual(issue.denominator, 325)
         self.assertEqual(params["missing_count"], 0)
@@ -532,7 +713,7 @@ class CategoryDistributionTests(unittest.TestCase):
         self.assertIs(params["truncated"], True)
 
         categories = params["categories"]
-        self.assertEqual(len(categories), 25)  # complete data is never discarded
+        self.assertEqual(len(categories), 25)
         self.assertEqual(categories[0], {"value": "cat01", "count": 25})
         self.assertEqual(categories[19], {"value": "cat20", "count": 6})
         self.assertEqual(categories[20], {"value": "cat21", "count": 5})
@@ -546,10 +727,10 @@ class CategoryDistributionTests(unittest.TestCase):
         self.assertEqual(sum(item["count"] for item in chart), 325)
 
     def test_all_missing_category_column(self):
-        _, _, _, issues = _run(
+        _, _, _, issues = inspect_manual(
             {"label": [pd.NA, "", "   "]}, [ColumnSpec("label", "categorical")]
         )
-        issue = _find(issues, "category_distribution", "label")
+        issue = pick(issues, "category_distribution", "label")
         params = issue.parameters
         self.assertEqual(issue.count, 0)
         self.assertEqual(issue.denominator, 3)
@@ -562,17 +743,73 @@ class CategoryDistributionTests(unittest.TestCase):
         self.assertIs(params["truncated"], False)
         self.assertEqual(params["displayed_categories"], 20)
 
-
-class RangeViolationTests(unittest.TestCase):
-    def test_range_violation_uses_closed_interval_and_finite_valid_values(self):
-        schema = [ColumnSpec("score", "numeric", minimum=0.0, maximum=100.0)]
-        raw, typed, conversion, issues = _run(
-            {"score": ["-0.1", "0", "50", "100", "100.1", "bad", "", "inf"]}, schema
+    def test_contract_top20_plus_other_on_csv(self):
+        category_names = [f"c{index:02d}" for index in range(25)]
+        lines = ["record_id,category,group"]
+        record = 0
+        for index, name in enumerate(category_names):
+            for _ in range(25 - index):
+                record += 1
+                lines.append(f"{record:03d},{name},A")
+        lines.append("999,,B")
+        schema = [
+            ColumnSpec("record_id", "id"),
+            ColumnSpec("category", "categorical"),
+            ColumnSpec("group", "categorical"),
+        ]
+        _, _, _, issues = inspect_csv("\n".join(lines) + "\n", schema)
+        issue = pick(issues, "category_distribution", "category")
+        params = issue.parameters
+        self.assertEqual(issue.row_ids, [])
+        self.assertEqual(issue.count, sum(range(1, 26)))
+        self.assertEqual(issue.denominator, sum(range(1, 26)) + 1)
+        self.assertEqual(params["missing_count"], 1)
+        self.assertEqual(params["total_categories"], 25)
+        self.assertIs(params["truncated"], True)
+        self.assertEqual(len(params["categories"]), 25)
+        self.assertEqual(len(params["chart_categories"]), 21)
+        self.assertEqual(params["chart_categories"][-1]["value"], "其他")
+        self.assertEqual(
+            params["chart_categories"][-1]["count"], sum(range(1, 6))
         )
-        issue = _find(issues, "range_violation", "score")
+        self.assertEqual(
+            [item["count"] for item in params["categories"][:3]], [25, 24, 23]
+        )
+        self.assertEqual(
+            sum(item["count"] for item in params["chart_categories"]), issue.count
+        )
+        assert_strict_json(self, params)
+
+    def test_contract_category_is_info_and_not_row_level_error(self):
+        text = "record_id,category\n001,A\n002,B\n003,A\n"
+        schema = [
+            ColumnSpec("record_id", "id"),
+            ColumnSpec("category", "categorical"),
+        ]
+        _, _, _, issues = inspect_csv(text, schema)
+        issue = pick(issues, "category_distribution", "category")
+        self.assertEqual(issue.severity, "info")
+        self.assertEqual(issue.row_ids, [])
+        self.assertEqual(issue.count, 3)
+        self.assertEqual(issue.denominator, 3)
+
+
+# --------------------------------------------------------------------------- #
+# range_violation
+# --------------------------------------------------------------------------- #
+
+
+class RangeViolationRuleTests(unittest.TestCase):
+    def test_closed_interval_and_finite_valid_values(self):
+        schema = [ColumnSpec("score", "numeric", minimum=0.0, maximum=100.0)]
+        _, _, conversion, issues = inspect_manual(
+            {"score": ["-0.1", "0", "50", "100", "100.1", "bad", "", "inf"]},
+            schema,
+        )
+        issue = pick(issues, "range_violation", "score")
         self.assertEqual(issue.count, 2)
         self.assertEqual(issue.denominator, 5)
-        self.assertEqual(issue.row_ids, [1, 5])  # 0 and 100 are inside the closed range
+        self.assertEqual(issue.row_ids, [1, 5])
         self.assertEqual(issue.severity, "warning")
         self.assertAlmostEqual(issue.parameters["ratio"], 0.4)
         params = issue.parameters
@@ -584,10 +821,8 @@ class RangeViolationTests(unittest.TestCase):
         self.assertEqual(params["above_maximum_count"], 1)
         self.assertIs(params["closed_interval"], True)
 
-        # conversion failures / missing rows are reported separately, not as range violations
-        conv = conversion[0]
-        self.assertEqual(conv.row_ids, [6, 8])
-        self.assertEqual(_find(issues, "missing", "score").row_ids, [7])
+        self.assertEqual(conversion[0].row_ids, [6, 8])
+        self.assertEqual(pick(issues, "missing", "score").row_ids, [7])
 
     def test_one_sided_bounds_and_unbounded_numeric_column(self):
         schema = [
@@ -595,7 +830,7 @@ class RangeViolationTests(unittest.TestCase):
             ColumnSpec("y", "numeric", maximum=10.0),
             ColumnSpec("z", "numeric"),
         ]
-        raw, typed, conversion, issues = _run(
+        _, _, _, issues = inspect_manual(
             {"x": ["-1", "0", "5"], "y": ["0", "10", "11"], "z": ["-999", "0", "999"]},
             schema,
         )
@@ -616,8 +851,8 @@ class RangeViolationTests(unittest.TestCase):
 
     def test_values_on_bounds_pass_and_empty_violation_is_info(self):
         schema = [ColumnSpec("score", "numeric", minimum=0.0, maximum=100.0)]
-        _, _, _, issues = _run({"score": ["0", "100"]}, schema)
-        issue = _find(issues, "range_violation", "score")
+        _, _, _, issues = inspect_manual({"score": ["0", "100"]}, schema)
+        issue = pick(issues, "range_violation", "score")
         self.assertEqual(issue.count, 0)
         self.assertEqual(issue.denominator, 2)
         self.assertEqual(issue.row_ids, [])
@@ -626,10 +861,12 @@ class RangeViolationTests(unittest.TestCase):
         self.assertEqual(issue.parameters["below_minimum_count"], 0)
         self.assertEqual(issue.parameters["above_maximum_count"], 0)
 
-    def test_range_violation_with_zero_valid_denominator(self):
+    def test_zero_valid_denominator(self):
         schema = [ColumnSpec("score", "numeric", minimum=0.0, maximum=10.0)]
-        _, _, conversion, issues = _run({"score": [pd.NA, "", "bad"]}, schema)
-        issue = _find(issues, "range_violation", "score")
+        _, _, conversion, issues = inspect_manual(
+            {"score": [pd.NA, "", "bad"]}, schema
+        )
+        issue = pick(issues, "range_violation", "score")
         self.assertEqual(issue.count, 0)
         self.assertEqual(issue.denominator, 0)
         self.assertEqual(issue.row_ids, [])
@@ -639,16 +876,65 @@ class RangeViolationTests(unittest.TestCase):
         self.assertEqual(issue.parameters["minimum"], 0.0)
         self.assertEqual(issue.parameters["maximum"], 10.0)
         self.assertIn("分母为 0", issue.message)
-        # the only raw non-missing value is "bad": a conversion failure, not a range violation
         self.assertEqual(conversion[0].count, 1)
         self.assertEqual(conversion[0].denominator, 1)
 
-    def test_range_violation_is_not_returned_for_unbounded_numeric_column(self):
-        _, _, _, issues = _run({"score": ["-100", "100"]}, [ColumnSpec("score", "numeric")])
-        self.assertNotIn("range_violation", _rule_ids(issues))
+    def test_unbounded_numeric_column_has_no_range_issue(self):
+        _, _, _, issues = inspect_manual(
+            {"score": ["-100", "100"]}, [ColumnSpec("score", "numeric")]
+        )
+        self.assertNotIn("range_violation", rules(issues))
+
+    def test_contract_closed_interval_excludes_missing_and_invalid(self):
+        text = (
+            "record_id,group,score\n"
+            "001,A,-1\n"
+            "002,A,0\n"
+            "003,B,20\n"
+            "004,B,21\n"
+            "005,A,\n"
+            "006,A,unknown\n"
+        )
+        schema = [
+            ColumnSpec("record_id", "id"),
+            ColumnSpec("group", "categorical"),
+            ColumnSpec("score", "numeric", 0.0, 20.0),
+        ]
+        _, _, conversion, issues = inspect_csv(text, schema)
+        issue = pick(issues, "range_violation", "score")
+        self.assertEqual(issue.row_ids, [1, 4])
+        self.assertEqual(issue.count, 2)
+        self.assertEqual(issue.denominator, 4)
+        self.assertEqual(issue.parameters["minimum"], 0.0)
+        self.assertEqual(issue.parameters["maximum"], 20.0)
+        self.assertNotIn(2, issue.row_ids)
+        self.assertNotIn(3, issue.row_ids)
+        self.assertEqual(pick(conversion, "conversion_failure", "score").row_ids, [6])
+
+    def test_contract_only_bounded_numeric_columns_produce_range_issues(self):
+        text = (
+            "record_id,group,score,other\n"
+            "001,A,10,99\n"
+            "002,B,20,100\n"
+        )
+        schema = [
+            ColumnSpec("record_id", "id"),
+            ColumnSpec("group", "categorical"),
+            ColumnSpec("score", "numeric", 0.0, 20.0),
+            ColumnSpec("other", "numeric"),
+        ]
+        _, _, _, issues = inspect_csv(text, schema)
+        range_issues = [issue for issue in issues if issue.rule_id == "range_violation"]
+        self.assertEqual([issue.column for issue in range_issues], ["score"])
+        self.assertEqual(range_issues[0].count, 0)
 
 
-class CoverageAndBoundaryTests(unittest.TestCase):
+# --------------------------------------------------------------------------- #
+# Ordering, integration and JSON safety
+# --------------------------------------------------------------------------- #
+
+
+class IntegrationTests(unittest.TestCase):
     def test_rule_order_and_kind_coverage(self):
         schema = [
             ColumnSpec("group", "categorical"),
@@ -657,7 +943,7 @@ class CoverageAndBoundaryTests(unittest.TestCase):
             ColumnSpec("note", "ignore"),
             ColumnSpec("when", "datetime"),
         ]
-        raw, typed, conversion, issues = _run(
+        _, _, conversion, issues = inspect_manual(
             {
                 "group": ["A", "B"],
                 "score": ["10", "20"],
@@ -668,7 +954,7 @@ class CoverageAndBoundaryTests(unittest.TestCase):
             schema,
         )
         self.assertEqual(
-            _rule_ids(issues),
+            rules(issues),
             [
                 "missing",
                 "missing",
@@ -686,28 +972,32 @@ class CoverageAndBoundaryTests(unittest.TestCase):
             [issue.column for issue in issues if issue.rule_id == "missing"],
             ["group", "score", "record_id", "note", "when"],
         )
-        # conversion_failure issues come only from apply_schema: one per numeric/datetime column.
         self.assertEqual([issue.column for issue in conversion], ["score", "when"])
-        self.assertNotIn("conversion_failure", _rule_ids(issues))
-        # ignore and datetime columns receive no IQR / category / range checks.
+        self.assertNotIn("conversion_failure", rules(issues))
         self.assertEqual(
-            [issue.column for issue in issues if issue.rule_id == "iqr_candidate"], ["score"]
+            [issue.column for issue in issues if issue.rule_id == "iqr_candidate"],
+            ["score"],
         )
         self.assertEqual(
-            [issue.column for issue in issues if issue.rule_id == "category_distribution"],
+            [
+                issue.column
+                for issue in issues
+                if issue.rule_id == "category_distribution"
+            ],
             ["group"],
         )
         self.assertEqual(
-            [issue.column for issue in issues if issue.rule_id == "range_violation"], ["score"]
+            [issue.column for issue in issues if issue.rule_id == "range_violation"],
+            ["score"],
         )
 
-    def test_all_missing_dataset_has_zero_denominators_and_skip_reasons(self):
+    def test_all_missing_dataset_zero_denominators_and_skip_reasons(self):
         schema = [
             ColumnSpec("record_id", "id"),
             ColumnSpec("score", "numeric", minimum=0.0, maximum=10.0),
             ColumnSpec("label", "categorical"),
         ]
-        raw, typed, conversion, issues = _run(
+        _, _, conversion, issues = inspect_manual(
             {
                 "record_id": [pd.NA, pd.NA, pd.NA],
                 "score": [pd.NA, pd.NA, pd.NA],
@@ -716,32 +1006,31 @@ class CoverageAndBoundaryTests(unittest.TestCase):
             schema,
         )
         for column in ("record_id", "score", "label"):
-            missing = _find(issues, "missing", column)
+            missing = pick(issues, "missing", column)
             self.assertEqual(missing.count, 3)
             self.assertEqual(missing.denominator, 3)
             self.assertEqual(missing.row_ids, [1, 2, 3])
             self.assertAlmostEqual(missing.parameters["ratio"], 1.0)
 
-        # three all-missing rows are identical raw records: the later two are removable duplicates.
-        duplicate_row = _find(issues, "duplicate_row")
+        duplicate_row = pick(issues, "duplicate_row")
         self.assertEqual(duplicate_row.count, 2)
         self.assertEqual(duplicate_row.row_ids, [2, 3])
         self.assertEqual(duplicate_row.denominator, 3)
 
-        key = _find(issues, "duplicate_key", "record_id")
+        key = pick(issues, "duplicate_key", "record_id")
         self.assertEqual(key.count, 0)
         self.assertEqual(key.denominator, 0)
         self.assertIs(key.parameters["skipped"], False)
         self.assertIsNone(key.parameters["reason"])
         self.assertIsNone(key.parameters["ratio"])
 
-        conv = _find(conversion, "conversion_failure", "score")
+        conv = pick(conversion, "conversion_failure", "score")
         self.assertEqual(conv.count, 0)
         self.assertEqual(conv.denominator, 0)
         self.assertIsNone(conv.parameters["ratio"])
         self.assertIn("分母为 0", conv.message)
 
-        iqr = _find(issues, "iqr_candidate", "score")
+        iqr = pick(issues, "iqr_candidate", "score")
         self.assertIs(iqr.parameters["skipped"], True)
         self.assertEqual(iqr.count, 0)
         self.assertEqual(iqr.denominator, 0)
@@ -749,14 +1038,14 @@ class CoverageAndBoundaryTests(unittest.TestCase):
         self.assertIsNone(iqr.parameters["ratio"])
         self.assertTrue(iqr.parameters["reason"])
 
-        category = _find(issues, "category_distribution", "label")
+        category = pick(issues, "category_distribution", "label")
         self.assertEqual(category.count, 0)
         self.assertEqual(category.denominator, 3)
         self.assertEqual(category.parameters["missing_count"], 3)
         self.assertEqual(category.parameters["categories"], [])
         self.assertEqual(category.parameters["chart_categories"], [])
 
-        range_issue = _find(issues, "range_violation", "score")
+        range_issue = pick(issues, "range_violation", "score")
         self.assertEqual(range_issue.count, 0)
         self.assertEqual(range_issue.denominator, 0)
         self.assertEqual(range_issue.row_ids, [])
@@ -768,24 +1057,26 @@ class CoverageAndBoundaryTests(unittest.TestCase):
             ColumnSpec("group", "categorical"),
             ColumnSpec("score", "numeric"),
         ]
-        raw, typed, conversion, issues = _run(
+        _, _, conversion, issues = inspect_manual(
             {
                 "group": ["A", "A", "B", "A", "B"],
                 "score": ["10", "", "bad", "inf", "20"],
             },
             schema,
         )
-        conversion_issue = _find(conversion, "conversion_failure", "score")
-        missing_issue = _find(issues, "missing", "score")
+        conversion_issue = pick(conversion, "conversion_failure", "score")
+        missing_issue = pick(issues, "missing", "score")
         self.assertEqual(conversion_issue.row_ids, [3, 4])
         self.assertEqual(conversion_issue.count, 2)
-        self.assertEqual(conversion_issue.denominator, 4)  # non-missing raw: 10, bad, inf, 20
+        self.assertEqual(conversion_issue.denominator, 4)
         self.assertEqual(missing_issue.row_ids, [2])
         self.assertEqual(missing_issue.count, 1)
         self.assertEqual(missing_issue.denominator, 5)
-        self.assertTrue(set(conversion_issue.row_ids).isdisjoint(missing_issue.row_ids))
+        self.assertTrue(
+            set(conversion_issue.row_ids).isdisjoint(missing_issue.row_ids)
+        )
         self.assertEqual(conversion_issue.count + missing_issue.count, 3)
-        self.assertNotIn("conversion_failure", _rule_ids(issues))
+        self.assertNotIn("conversion_failure", rules(issues))
 
     def test_parameters_are_json_safe_and_never_include_raw_cells(self):
         schema = [
@@ -794,7 +1085,7 @@ class CoverageAndBoundaryTests(unittest.TestCase):
             ColumnSpec("when", "datetime"),
             ColumnSpec("record_id", "id"),
         ]
-        raw, typed, conversion, issues = _run(
+        _, _, conversion, issues = inspect_manual(
             {
                 "group": ["A", "B", "A", "B"],
                 "score": ["10", "SECRET_NUM", "30", "400"],
@@ -815,23 +1106,54 @@ class CoverageAndBoundaryTests(unittest.TestCase):
             self.assertIs(type(issue.count), int)
             self.assertIs(type(issue.denominator), int)
             self.assertTrue(all(type(row_id) is int for row_id in issue.row_ids))
-            # parameters must round-trip strict JSON without NaN/Infinity.
-            json.dumps(issue.parameters, ensure_ascii=False, allow_nan=False)
+            assert_strict_json(self, issue.parameters)
 
-        # spot-check the failure counts still describe both raw values safely
-        score_conv = _find(conversion, "conversion_failure", "score")
+        score_conv = pick(conversion, "conversion_failure", "score")
         self.assertEqual(score_conv.row_ids, [2])
-        when_conv = _find(conversion, "conversion_failure", "when")
+        when_conv = pick(conversion, "conversion_failure", "when")
         self.assertEqual(when_conv.row_ids, [2])
 
+    def test_contract_all_issues_json_serializable_and_ratios_valid(self):
+        text = (
+            "record_id,group,score,category\n"
+            "001,A,10,a\n"
+            "002,A,10,a\n"
+            "001,B,500,b\n"
+            "003,B,unknown,z\n"
+            "004,A,,\n"
+        )
+        schema = [
+            ColumnSpec("record_id", "id"),
+            ColumnSpec("group", "categorical"),
+            ColumnSpec("score", "numeric", 0.0, 20.0),
+            ColumnSpec("category", "categorical"),
+        ]
+        _, _, conversion, issues = inspect_csv(text, schema)
+        for issue in list(conversion) + list(issues):
+            assert_strict_json(self, issue.parameters)
+            self.assertTrue(
+                0 <= issue.count <= issue.denominator or issue.denominator == 0
+            )
+            self.assertIsInstance(issue.row_ids, list)
+            self.assertTrue(
+                all(isinstance(row_id, int) and row_id >= 1 for row_id in issue.row_ids)
+            )
+            self.assertGreaterEqual(issue.denominator, 0)
+            self.assertIn(issue.severity, ("info", "warning", "error"))
 
-class InspectContractTests(unittest.TestCase):
+
+# --------------------------------------------------------------------------- #
+# Input contract and schema validation
+# --------------------------------------------------------------------------- #
+
+
+class InputContractTests(unittest.TestCase):
     def setUp(self):
         self.schema = [
             ColumnSpec("group", "categorical"),
             ColumnSpec("score", "numeric", 0.0, 100.0),
         ]
-        self.raw, self.typed, self.conversion, self.issues = _run(
+        self.raw, self.typed, self.conversion, self.issues = inspect_manual(
             {
                 "group": ["A", "B", "A"],
                 "score": ["10", "bad", "30"],
@@ -839,7 +1161,7 @@ class InspectContractTests(unittest.TestCase):
             self.schema,
         )
 
-    def test_inspect_does_not_modify_inputs(self):
+    def test_does_not_modify_inputs_and_is_deterministic(self):
         raw_before = self.raw.copy(deep=True)
         typed_before = self.typed.copy(deep=True)
         schema_before = list(self.schema)
@@ -849,40 +1171,92 @@ class InspectContractTests(unittest.TestCase):
         pd.testing.assert_frame_equal(self.typed, typed_before)
         self.assertEqual(self.schema, schema_before)
         self.assertEqual(
-            [(item.rule_id, item.column, item.count, item.row_ids) for item in first],
-            [(item.rule_id, item.column, item.count, item.row_ids) for item in second],
+            [
+                (item.rule_id, item.column, item.count, item.row_ids)
+                for item in first
+            ],
+            [
+                (item.rule_id, item.column, item.count, item.row_ids)
+                for item in second
+            ],
         )
 
-    def test_inspect_rejects_misaligned_frames_and_bad_schema(self):
+    def test_contract_does_not_mutate_csv_loaded_inputs(self):
+        text = (
+            "record_id,group,score\n"
+            "001,A,100\n"
+            "002,A,100\n"
+            "003,B,20\n"
+            "004,B,unknown\n"
+        )
+        schema = [
+            ColumnSpec("record_id", "id"),
+            ColumnSpec("group", "categorical"),
+            ColumnSpec("score", "numeric", 0.0, 100.0),
+        ]
+        loaded = load_csv(text.encode("utf-8"), "x.csv")
+        typed, _ = apply_schema(loaded.raw_df, schema)
+        raw_before = loaded.raw_df.copy(deep=True)
+        typed_before = typed.copy(deep=True)
+        inspect_dataset(loaded.raw_df, typed, schema)
+        pd.testing.assert_frame_equal(loaded.raw_df, raw_before)
+        pd.testing.assert_frame_equal(typed, typed_before)
+
+    def test_rejects_misaligned_frames_and_non_frames(self):
         with self.assertRaises(ConfigurationError):
             inspect_dataset(self.raw.iloc[:-1], self.typed, self.schema)
         with self.assertRaises(ConfigurationError):
-            inspect_dataset(self.raw, self.typed.rename(columns={"group": "g"}), self.schema)
+            inspect_dataset(
+                self.raw, self.typed.rename(columns={"group": "g"}), self.schema
+            )
         with self.assertRaises(ConfigurationError):
-            inspect_dataset({"group": ["A"]}, self.typed, self.schema)  # type: ignore[arg-type]
-
-        bad_schemas = [
-            [ColumnSpec("group", "categorical"), ColumnSpec("score", "numeric", 10.0, 1.0)],
-            [ColumnSpec("group", "categorical", minimum=0.0), ColumnSpec("score", "numeric")],
-            [ColumnSpec("group", "categorical"), ColumnSpec("score", "number")],  # type: ignore[arg-type]
-            [ColumnSpec("group", "categorical"), ColumnSpec("score", "numeric"), ColumnSpec("nope", "ignore")],
-            [ColumnSpec("group", "categorical"), ColumnSpec("group", "categorical")],
-        ]
-        for schema in bad_schemas:
-            with self.subTest(schema=schema):
-                with self.assertRaises(ConfigurationError):
-                    inspect_dataset(self.raw, self.typed, schema)
+            inspect_dataset({"group": ["A"]}, self.typed, self.schema)
+        with self.assertRaises(ConfigurationError):
+            inspect_dataset(self.raw, {"group": ["A"]}, self.schema)
 
         duplicate_index = self.typed.copy()
         duplicate_index.index = pd.Index([1, 1, 3], name="row_id")
         with self.assertRaises(ConfigurationError):
             inspect_dataset(self.raw, duplicate_index, self.schema)
 
-    def test_inspect_accepts_schema_subset_and_treats_other_columns_as_unconfigured(self):
-        # Only the numeric column is configured; missing/duplicate checks still
-        # cover every raw column, while id/category checks simply have no columns.
-        raw = _raw_frame(
-            {"group": ["A", "B"], "score": ["10", "20"], "record_id": ["001", "002"]}
+    def test_rejects_invalid_schema_definitions(self):
+        bad_schemas = [
+            None,
+            {"score": "numeric"},
+            [{"name": "score", "kind": "numeric"}],
+            [
+                ColumnSpec("group", "categorical"),
+                ColumnSpec("score", "numeric", 10.0, 1.0),
+            ],
+            [ColumnSpec("group", "categorical", minimum=0.0), ColumnSpec("score", "numeric")],
+            [ColumnSpec("group", "categorical"), ColumnSpec("score", "number")],
+            [
+                ColumnSpec("group", "categorical"),
+                ColumnSpec("score", "numeric"),
+                ColumnSpec("nope", "ignore"),
+            ],
+            [
+                ColumnSpec("group", "categorical"),
+                ColumnSpec("group", "categorical"),
+            ],
+            [ColumnSpec("", "ignore")],
+            [ColumnSpec("group", "categorical"), ColumnSpec("score", "numeric", True, None)],
+            [ColumnSpec("group", "categorical"), ColumnSpec("score", "numeric", False, None)],
+            [ColumnSpec("group", "categorical"), ColumnSpec("score", "numeric", float("nan"), None)],
+            [ColumnSpec("group", "categorical"), ColumnSpec("score", "numeric", None, float("inf"))],
+        ]
+        for schema in bad_schemas:
+            with self.subTest(schema=schema):
+                with self.assertRaises(ConfigurationError):
+                    inspect_dataset(self.raw, self.typed, schema)
+
+    def test_accepts_schema_subset_and_tuple(self):
+        raw = make_raw(
+            {
+                "group": ["A", "B"],
+                "score": ["10", "20"],
+                "record_id": ["001", "002"],
+            }
         )
         typed = pd.DataFrame(
             {
@@ -892,15 +1266,28 @@ class InspectContractTests(unittest.TestCase):
             },
             index=raw.index,
         )
-        issues = inspect_dataset(raw, typed, [ColumnSpec("score", "numeric")])
+        issues = inspect_dataset(raw, typed, (ColumnSpec("score", "numeric"),))
         self.assertEqual(
             [issue.column for issue in issues if issue.rule_id == "missing"],
             ["group", "score", "record_id"],
         )
-        key_issue = _find(issues, "duplicate_key")
+        key_issue = pick(issues, "duplicate_key")
         self.assertIs(key_issue.parameters["skipped"], True)
-        self.assertEqual([issue.column for issue in issues if issue.rule_id == "iqr_candidate"], ["score"])
-        self.assertEqual([issue.column for issue in issues if issue.rule_id == "category_distribution"], [])
+        self.assertEqual(
+            [issue.column for issue in issues if issue.rule_id == "iqr_candidate"],
+            ["score"],
+        )
+        self.assertEqual(
+            [
+                issue.column
+                for issue in issues
+                if issue.rule_id == "category_distribution"
+            ],
+            [],
+        )
+        self.assertNotIn(
+            "range_violation", [issue.rule_id for issue in issues]
+        )
 
 
 if __name__ == "__main__":

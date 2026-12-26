@@ -1,25 +1,22 @@
-"""Field-role inference, strict schema application and analysis-config validation.
+"""字段类型推断、严格类型转换与分析配置校验。
 
-Public contract
----------------
+公开契约
+--------
 ``infer_schema(raw_df) -> list[ColumnSpec]``
-    Conservative suggestions only; never modifies ``raw_df``.
+    仅给出保守建议，不修改输入。
 ``apply_schema(raw_df, schema) -> (typed_df, conversion_issues)``
-    Strict schema validation and independent typed conversion.  The only
-    quality issues returned here are per-column ``conversion_failure`` objects
-    for every ``numeric`` / ``datetime`` column (even when the count is zero).
+    严格校验 schema，并把原始表转换成独立的类型化表；只返回每个
+    ``numeric`` / ``datetime`` 列的 ``conversion_failure`` 问题（含 0 失败）。
 ``validate_config(typed_df, schema, config) -> None``
-    Validates field existence/roles, group labels, stratum relation and
-    numeric parameters; raises :class:`ConfigurationError` on any violation.
+    校验字段存在性、字段角色、分组标签、分层字段关系与数值参数，
+    失败抛出 :class:`ConfigurationError`。
 
-Typed representation
---------------------
-* numeric: pandas nullable ``Float64`` (missing / unparseable / non-finite -> pd.NA)
-* categorical / id: object strings with only leading/trailing whitespace
-  stripped; leading zeros are preserved; missing -> pd.NA
-* datetime: normalised ISO strings via ``Timestamp.isoformat()``
-  (e.g. ``2024-01-02T00:00:00``); missing -> pd.NA
-* ignore: raw column copied unchanged
+类型化表示
+----------
+* numeric: pandas 可缺失 ``Float64``；缺失、不可解析与非有限值 -> ``pd.NA``
+* categorical / id: object 字符串，仅去掉首尾空白；缺失 -> ``pd.NA``，前导零保留
+* datetime: 规范化 ISO 字符串（``Timestamp.isoformat()``）；缺失 -> ``pd.NA``
+* ignore: 原始列原样深拷贝
 """
 from __future__ import annotations
 
@@ -46,8 +43,26 @@ _VALID_KINDS: frozenset[str] = frozenset(
     {"numeric", "categorical", "datetime", "id", "ignore"}
 )
 
-# Tokens which pandas/numpy parse as non-finite floats; classify them as
-# "non-finite" rather than "unparseable" for conversion_failure parameters.
+# 仅按名称精确识别的标识符列名；*_id / id_* 等模式另行判断。
+_ID_EXACT_NAMES: frozenset[str] = frozenset(
+    {"id", "record_id", "recordid", "uuid", "rowid"}
+)
+_ID_CHINESE_SUFFIX_RE = re.compile(r"(?:编号|序号|学号|工号|身份证号)$")
+# studentID / studentId 等 camelCase 末尾 ID；paid / valid 这类小写结尾不应命中。
+_ID_CAMEL_SUFFIX_RE = re.compile(r"[a-z](?:ID|Id)$")
+
+# 前导零 token：001、-01、00.5 等。0.5 / 0 不算。
+_LEADING_ZERO_RE = re.compile(r"^[+-]?0[0-9]")
+# ASCII 数值字面量；inf / nan / 非 ASCII 数字 / 下划线由有限性检查排除。
+_NUMERIC_TOKEN_RE = re.compile(
+    r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$"
+)
+_BASIC_DATE_RE = re.compile(r"^[0-9]{8}$")
+_ISO_DATETIME_RE = re.compile(
+    r"^[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}"
+    r"(?:[Tt ](?:[0-9]{1,2}):[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,9})?)?"
+    r"(?:[Zz]|[+-][0-9]{2}:?[0-9]{2})?)?$"
+)
 _NONFINITE_TOKENS: frozenset[str] = frozenset(
     {
         "nan",
@@ -61,37 +76,19 @@ _NONFINITE_TOKENS: frozenset[str] = frozenset(
         "-infinity",
     }
 )
-
-_NUMERIC_TOKEN_RE = re.compile(
-    r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$"
-)
-_BASIC_DATE_RE = re.compile(r"^\d{8}$")
-_LEADING_ZERO_RE = re.compile(r"^[+-]?0\d")
-# ISO-like date/time shapes accepted by infer_schema (conservative).
-_ISO_DATETIME_RE = re.compile(
-    r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}"
-    r"(?:[Tt ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?"
-    r"(?:[Zz]|[+-]\d{2}:?\d{2})?)?$"
-)
-_DATETIME_SENTINEL = "__dataprism_invalid_datetime__"
-# pandas may resolve relative words to the current clock; CSV conversion must
-# stay deterministic, so these are conversion failures rather than real dates.
 _RELATIVE_DATETIME_TOKENS: frozenset[str] = frozenset(
     {"now", "today", "tomorrow", "yesterday"}
 )
-
-_ID_EXACT_NAMES: frozenset[str] = frozenset(
-    {"id", "identifier", "uuid", "recordid", "record_id", "rowid", "row_id"}
-)
+_DATETIME_SENTINEL = "__dataprism_invalid_datetime__"
 
 
 # --------------------------------------------------------------------------- #
-# Small validation helpers
+# 基础校验与缺失判定
 # --------------------------------------------------------------------------- #
 
 
 def _is_finite_real(value: Any) -> bool:
-    """True for a real, non-bool, finite number (numpy scalars included)."""
+    """是有限的实数（排除 bool、字符串、NaN 与无穷）。"""
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
         return False
     try:
@@ -100,53 +97,61 @@ def _is_finite_real(value: Any) -> bool:
         return False
 
 
+def _index_has_missing(index: pd.Index) -> bool:
+    """索引是否含缺失值；兼容 MultiIndex 不支持 ``isna`` 的情况。"""
+    try:
+        return bool(index.hasnans)
+    except (AttributeError, NotImplementedError):
+        pass
+    if isinstance(index, pd.MultiIndex):
+        try:
+            frame = index.to_frame(index=False)
+            return bool(frame.isna().to_numpy().any())
+        except (TypeError, ValueError, AttributeError):
+            return any(bool(level.hasnans) for level in index.levels)
+    try:
+        result = index.isna()
+    except (TypeError, ValueError, AttributeError):
+        return False
+    return bool(np.asarray(result, dtype=bool).any())
+
+
 def _require_frame(frame: Any, label: str) -> pd.DataFrame:
+    """要求 ``frame`` 是列名唯一、索引唯一且索引无缺失的 DataFrame。"""
     if not isinstance(frame, pd.DataFrame):
         raise ConfigurationError(f"{label} 必须是 pandas DataFrame。")
     if not frame.columns.is_unique:
         raise ConfigurationError(f"{label} 的列名必须唯一。")
     if not frame.index.is_unique:
         raise ConfigurationError(f"{label} 的 row_id 索引必须唯一。")
-    if frame.index.hasnans:
+    if _index_has_missing(frame.index):
         raise ConfigurationError(f"{label} 的 row_id 索引不能包含缺失值。")
     return frame
 
 
-def _check_bound_value(value: Any, column: str, label: str) -> None:
+def _check_bound(value: Any, column: str, label: str) -> None:
     if value is None:
         return
-    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+    if not _is_finite_real(value):
         raise ConfigurationError(
             f"列「{column}」的 {label} 必须是有限数值或 None，当前为 {value!r}。"
-        )
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError, OverflowError):
-        raise ConfigurationError(
-            f"列「{column}」的 {label} 必须是有限数值或 None，当前为 {value!r}。"
-        ) from None
-    if not math.isfinite(numeric):
-        raise ConfigurationError(
-            f"列「{column}」的 {label} 必须是有限数值，不能是 NaN 或无穷大。"
         )
 
 
 def _validate_schema_map(
     schema: Any,
     columns: Iterable[Any],
-    *,
-    require_all: bool,
+    require_all: bool = False,
 ) -> dict[str, ColumnSpec]:
-    """Validate schema definitions and return ``{name: ColumnSpec}``.
+    """完整校验 schema，返回 ``{name: ColumnSpec}``。
 
-    Every schema entry is checked: ColumnSpec instance, non-empty unique name,
-    known role, finite bounds allowed only for numeric columns and
-    minimum <= maximum.  Schema names must exist in ``columns``.  ``require_all``
-    additionally requires every data column to be covered (used by
-    ``apply_schema``).
+    校验项：schema 为 list/tuple、元素为 ColumnSpec、name 非空且唯一、kind
+    合法、边界为有限非 bool 数值且只有 numeric 可设置、minimum <= maximum、
+    schema 名称必须存在于数据列中；``require_all=True`` 时还要求覆盖每一列。
     """
     if not isinstance(schema, (list, tuple)):
-        raise ConfigurationError("schema 必须是 ColumnSpec 列表。")
+        raise ConfigurationError("schema 必须是 ColumnSpec 的 list 或 tuple。")
+
     column_list = list(columns)
     if not all(isinstance(column, str) for column in column_list):
         raise ConfigurationError("数据列名必须全部为字符串。")
@@ -159,23 +164,26 @@ def _validate_schema_map(
         if not isinstance(item, ColumnSpec):
             raise ConfigurationError("schema 的每个元素都必须是 ColumnSpec。")
         name = item.name
-        if not isinstance(name, str) or name == "":
+        if not isinstance(name, str) or name.strip() == "":
             raise ConfigurationError("ColumnSpec.name 必须是非空字符串。")
         if name in by_name:
             raise ConfigurationError(f"schema 中列名「{name}」重复出现。")
+
         kind = item.kind
         if not isinstance(kind, str) or kind not in _VALID_KINDS:
             raise ConfigurationError(
                 f"列「{name}」的类型 {kind!r} 不合法；必须是 numeric、categorical、"
                 "datetime、id 或 ignore 之一。"
             )
-        _check_bound_value(item.minimum, name, "minimum")
-        _check_bound_value(item.maximum, name, "maximum")
+
+        _check_bound(item.minimum, name, "minimum")
+        _check_bound(item.maximum, name, "maximum")
         has_min = item.minimum is not None
         has_max = item.maximum is not None
         if (has_min or has_max) and kind != "numeric":
             raise ConfigurationError(
-                f"列「{name}」的类型为 {kind}，只有 numeric 列可以设置 minimum/maximum 范围。"
+                f"列「{name}」的类型为 {kind}，只有 numeric 列可以设置 "
+                "minimum/maximum 范围。"
             )
         if has_min and has_max and float(item.minimum) > float(item.maximum):
             raise ConfigurationError(
@@ -191,6 +199,7 @@ def _validate_schema_map(
             + "、".join(f"「{name}」" for name in unknown)
             + "。"
         )
+
     if require_all:
         missing = [name for name in column_list if name not in by_name]
         if missing:
@@ -199,11 +208,12 @@ def _validate_schema_map(
                 + "、".join(f"「{name}」" for name in missing)
                 + "。请为每一列提供 ColumnSpec。"
             )
+
     return by_name
 
 
 def _is_missing_value(value: Any) -> bool:
-    """Missing cells in raw data: NA-like, or empty / whitespace-only text."""
+    """原始缺失判定：None / pd.NA / NaT、空或纯空白字符串、其它单值 NA。"""
     if value is None or value is pd.NA or value is pd.NaT:
         return True
     if isinstance(value, str):
@@ -218,27 +228,66 @@ def _is_missing_value(value: Any) -> bool:
 
 
 # --------------------------------------------------------------------------- #
-# Typed conversion helpers
+# 行号与公共小工具
 # --------------------------------------------------------------------------- #
 
 
-def _prepare_numeric(cleaned: pd.Series) -> pd.Series:
-    """Return a float64 Series with NaN for unparseable / non-finite values."""
+def _row_ids(index: pd.Index, mask: np.ndarray) -> list[Any]:
+    """按原顺序取掩码选中的行号；numpy 整数规范化为 Python int。"""
+    selected = index[mask].tolist()
+    row_ids: list[Any] = []
+    for value in selected:
+        if isinstance(value, np.integer) and not isinstance(value, (bool, np.bool_)):
+            row_ids.append(int(value))
+        else:
+            row_ids.append(value)
+    return row_ids
+
+
+def _strip_outer(value: Any) -> Any:
+    return value.strip() if isinstance(value, str) else value
+
+
+def _as_bool_array(series: pd.Series) -> np.ndarray:
+    return series.astype(bool).to_numpy(dtype=bool)
+
+
+# --------------------------------------------------------------------------- #
+# numeric 转换
+# --------------------------------------------------------------------------- #
+
+
+def _numeric_values(cleaned: pd.Series) -> np.ndarray:
+    """把已去首尾空白的原始列解析为 float64 数组（不可解析/缺失 -> NaN）。"""
     try:
         parsed = pd.to_numeric(cleaned, errors="coerce")
-        return pd.to_numeric(parsed, errors="coerce").astype("float64")
+        parsed = pd.to_numeric(parsed, errors="coerce")
+        return parsed.astype("float64").to_numpy(dtype="float64", na_value=np.nan)
     except (TypeError, ValueError, OverflowError):
-        # Defensive per-cell fallback for exotic raw objects.
         values: list[float] = []
         for value in cleaned.tolist():
-            try:
-                if _is_missing_value(value):
-                    values.append(math.nan)
-                else:
+            if _is_missing_value(value):
+                values.append(np.nan)
+                continue
+            if isinstance(value, str):
+                token = value.strip()
+                if token == "" or not token.isascii() or "_" in token:
+                    values.append(np.nan)
+                    continue
+                try:
+                    values.append(float(token))
+                except (TypeError, ValueError, OverflowError):
+                    values.append(np.nan)
+            elif isinstance(value, bool):
+                values.append(float(value))
+            elif isinstance(value, numbers.Real):
+                try:
                     values.append(float(value))
-            except (TypeError, ValueError, OverflowError):
-                values.append(math.nan)
-        return pd.Series(values, index=cleaned.index, dtype="float64")
+                except (TypeError, ValueError, OverflowError):
+                    values.append(np.nan)
+            else:
+                values.append(np.nan)
+        return np.array(values, dtype="float64")
 
 
 def _convert_numeric(
@@ -246,32 +295,28 @@ def _convert_numeric(
 ) -> tuple[pd.Series, QualityIssue]:
     index = raw_series.index
     total = int(len(raw_series))
-    missing_mask = raw_series.map(_is_missing_value).astype(bool)
-    non_missing = ~missing_mask
-    denominator = int(non_missing.sum())
+    missing_mask = raw_series.map(_is_missing_value)
+    present = ~_as_bool_array(missing_mask)
+    denominator = int(present.sum())
 
-    cleaned = raw_series.map(
-        lambda value: value.strip() if isinstance(value, str) else value
-    )
-    numeric = _prepare_numeric(cleaned)
-    values = numeric.to_numpy(dtype="float64", na_value=np.nan)
+    cleaned = raw_series.map(_strip_outer)
+    values = _numeric_values(cleaned)
     finite_mask = np.isfinite(values)
-    non_missing_arr = non_missing.to_numpy(dtype=bool)
-    failed_mask = non_missing_arr & ~finite_mask
+    failed_mask = present & ~finite_mask
 
-    tokens_lower = [
+    tokens = [
         value.strip().lower() if isinstance(value, str) else ""
         for value in cleaned.tolist()
     ]
-    nonfinite_token_mask = np.array(
+    token_nonfinite = np.array(
         [
-            non_missing_arr[position] and token in _NONFINITE_TOKENS
-            for position, token in enumerate(tokens_lower)
+            bool(present[position]) and token in _NONFINITE_TOKENS
+            for position, token in enumerate(tokens)
         ],
         dtype=bool,
     )
-    parsed_inf_mask = non_missing_arr & ~np.isnan(values) & np.isinf(values)
-    non_finite_mask = nonfinite_token_mask | parsed_inf_mask
+    parsed_infinite = present & ~np.isnan(values) & np.isinf(values)
+    non_finite_mask = token_nonfinite | parsed_infinite
     invalid_mask = failed_mask & ~non_finite_mask
 
     failure_count = int(failed_mask.sum())
@@ -280,20 +325,10 @@ def _convert_numeric(
     ratio = float(failure_count / denominator) if denominator > 0 else None
 
     safe_values = np.where(finite_mask, values, np.nan)
-    typed = pd.Series(safe_values, index=index, name=column).astype("Float64")
+    typed = pd.Series(
+        safe_values, index=index, name=column, dtype="float64"
+    ).astype("Float64")
 
-    row_ids = index[failed_mask].tolist()
-    parameters = {
-        "kind": "numeric",
-        "skipped": False,
-        "reason": None,
-        "failure_count": failure_count,
-        "invalid_count": invalid_count,
-        "non_finite_count": non_finite_count,
-        "non_missing_count": denominator,
-        "total_rows": total,
-        "ratio": ratio,
-    }
     if failure_count:
         message = (
             f"列「{column}」有 {failure_count} 个原始非缺失值无法转换为有限数值"
@@ -302,7 +337,8 @@ def _convert_numeric(
         )
     elif denominator == 0:
         message = (
-            f"列「{column}」没有原始非缺失值，转换失败数为 0、分母为 0，比例不可计算。"
+            f"列「{column}」没有原始非缺失值，转换失败数为 0、分母为 0，"
+            "比例不可计算。"
         )
     else:
         message = (
@@ -316,56 +352,71 @@ def _convert_numeric(
         severity="warning" if failure_count else "info",
         count=failure_count,
         denominator=denominator,
-        row_ids=row_ids,
+        row_ids=_row_ids(index, failed_mask),
         message=message,
-        parameters=parameters,
+        parameters={
+            "kind": "numeric",
+            "skipped": False,
+            "reason": None,
+            "failure_count": failure_count,
+            "invalid_count": invalid_count,
+            "non_finite_count": non_finite_count,
+            "non_missing_count": denominator,
+            "total_rows": total,
+            "ratio": ratio,
+        },
     )
     return typed, issue
 
 
-def _datetime_inputs(values: pd.Series) -> pd.Series:
-    """Normalise raw datetime tokens before handing them to pandas.
+# --------------------------------------------------------------------------- #
+# datetime 转换
+# --------------------------------------------------------------------------- #
 
-    Pure short numeric tokens ("1", "1.5") must not silently become nanosecond
-    timestamps; they are replaced by an unparseable sentinel and therefore
-    reported as conversion failures.  Eight-digit basic ISO dates (YYYYMMDD)
-    are still accepted.
+
+def _prepare_datetime_values(
+    raw_series: pd.Series, present: np.ndarray
+) -> pd.Series:
+    """把原始日期 token 预处理为 pandas 可解析的字符串序列。
+
+    原始缺失 -> pd.NA；纯数字 token（除 8 位 YYYYMMDD）与相对词
+    now/today/tomorrow/yesterday 用不可解析哨兵替代，确保它们成为转换失败。
     """
     prepared: list[object] = []
-    for value in values.tolist():
-        if _is_missing_value(value):
+    for value, is_present in zip(raw_series.tolist(), present.tolist()):
+        if not is_present:
             prepared.append(pd.NA)
-        elif isinstance(value, str):
-            token = value.strip()
-            if token == "":
-                prepared.append(pd.NA)
-            elif _NUMERIC_TOKEN_RE.match(token) and not _BASIC_DATE_RE.match(token):
-                prepared.append(_DATETIME_SENTINEL)
-            elif token.lower() in _RELATIVE_DATETIME_TOKENS:
-                prepared.append(_DATETIME_SENTINEL)
-            else:
-                prepared.append(token)
-        else:
-            prepared.append(str(value))
-    return pd.Series(prepared, index=values.index, dtype=object)
+            continue
+        text = value.strip() if isinstance(value, str) else str(value).strip()
+        if text == "":
+            prepared.append(pd.NA)
+            continue
+        if _BASIC_DATE_RE.fullmatch(text):
+            prepared.append(text)
+            continue
+        if (
+            _NUMERIC_TOKEN_RE.fullmatch(text)
+            or text.lower() in _RELATIVE_DATETIME_TOKENS
+        ):
+            prepared.append(_DATETIME_SENTINEL)
+            continue
+        prepared.append(text)
+    return pd.Series(prepared, index=raw_series.index, dtype=object)
 
 
-def _parse_datetimes(values: pd.Series) -> pd.Series:
-    """Parse raw datetime tokens; invalid values become NaT.
-
-    ``format="mixed"`` lets each element use its own common date format.  Any
-    pandas warning (e.g. its future mixed-time-zone notice) is kept out of the
-    application logs; failures are still reported explicitly through
-    ``conversion_failure``.
-    """
-    prepared = _datetime_inputs(values)
+def _parse_datetime_values(prepared: pd.Series) -> pd.Series:
+    """解析预处理后的日期 token；无效值 -> NaT，内部警告不外泄。"""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         try:
-            parsed = pd.to_datetime(prepared, errors="coerce", format="mixed")
+            return pd.to_datetime(prepared, errors="coerce", format="mixed")
         except (TypeError, ValueError, OverflowError):
-            parsed = pd.to_datetime(prepared, errors="coerce")
-    return parsed
+            try:
+                return pd.to_datetime(prepared, errors="coerce")
+            except (TypeError, ValueError, OverflowError):
+                return pd.Series(
+                    [pd.NaT] * len(prepared), index=prepared.index, dtype="object"
+                )
 
 
 def _convert_datetime(
@@ -373,35 +424,31 @@ def _convert_datetime(
 ) -> tuple[pd.Series, QualityIssue]:
     index = raw_series.index
     total = int(len(raw_series))
-    missing_mask = raw_series.map(_is_missing_value).astype(bool)
-    non_missing = ~missing_mask
-    denominator = int(non_missing.sum())
+    present_series = ~raw_series.map(_is_missing_value).astype(bool)
+    present = present_series.to_numpy(dtype=bool)
+    denominator = int(present.sum())
 
-    parsed = _parse_datetimes(raw_series.where(non_missing, pd.NA))
-    failed_series = (non_missing & parsed.isna()).astype(bool)
-    failed_mask = failed_series.to_numpy(dtype=bool)
+    prepared = _prepare_datetime_values(raw_series, present)
+    parsed = _parse_datetime_values(prepared)
+    failed_mask = (present_series & parsed.isna()).to_numpy(dtype=bool)
     failure_count = int(failed_mask.sum())
 
     iso_values: list[object] = []
     for timestamp in parsed.tolist():
-        if pd.isna(timestamp):
+        if timestamp is None or timestamp is pd.NA or timestamp is pd.NaT:
+            iso_values.append(pd.NA)
+            continue
+        try:
+            is_missing = pd.isna(timestamp)
+        except (TypeError, ValueError):
+            is_missing = False
+        if isinstance(is_missing, (bool, np.bool_)) and is_missing:
             iso_values.append(pd.NA)
         else:
             iso_values.append(timestamp.isoformat())
     typed = pd.Series(iso_values, index=index, name=column, dtype=object)
 
-    row_ids = index[failed_mask].tolist()
     ratio = float(failure_count / denominator) if denominator > 0 else None
-    parameters = {
-        "kind": "datetime",
-        "skipped": False,
-        "reason": None,
-        "failure_count": failure_count,
-        "invalid_count": failure_count,
-        "non_missing_count": denominator,
-        "total_rows": total,
-        "ratio": ratio,
-    }
     if failure_count:
         message = (
             f"列「{column}」有 {failure_count} 个原始非缺失值无法解析为日期时间，"
@@ -409,7 +456,8 @@ def _convert_datetime(
         )
     elif denominator == 0:
         message = (
-            f"列「{column}」没有原始非缺失值，转换失败数为 0、分母为 0，比例不可计算。"
+            f"列「{column}」没有原始非缺失值，转换失败数为 0、分母为 0，"
+            "比例不可计算。"
         )
     else:
         message = (
@@ -423,28 +471,41 @@ def _convert_datetime(
         severity="warning" if failure_count else "info",
         count=failure_count,
         denominator=denominator,
-        row_ids=row_ids,
+        row_ids=_row_ids(index, failed_mask),
         message=message,
-        parameters=parameters,
+        parameters={
+            "kind": "datetime",
+            "skipped": False,
+            "reason": None,
+            "failure_count": failure_count,
+            "invalid_count": failure_count,
+            "non_missing_count": denominator,
+            "total_rows": total,
+            "ratio": ratio,
+        },
     )
     return typed, issue
 
 
-def _clean_text_series(raw_series: pd.Series) -> pd.Series:
-    """Categorical / id representation: trimmed strings, pd.NA for missing."""
-    cleaned: list[object] = []
+# --------------------------------------------------------------------------- #
+# categorical / id 转换
+# --------------------------------------------------------------------------- #
+
+
+def _convert_text(raw_series: pd.Series, column: str) -> pd.Series:
+    values: list[object] = []
     for value in raw_series.tolist():
         if _is_missing_value(value):
-            cleaned.append(pd.NA)
+            values.append(pd.NA)
             continue
         text = value if isinstance(value, str) else str(value)
         text = text.strip()
-        cleaned.append(text if text != "" else pd.NA)
-    return pd.Series(cleaned, index=raw_series.index, dtype=object)
+        values.append(text if text != "" else pd.NA)
+    return pd.Series(values, index=raw_series.index, name=column, dtype=object)
 
 
 # --------------------------------------------------------------------------- #
-# Public: infer_schema
+# infer_schema
 # --------------------------------------------------------------------------- #
 
 
@@ -457,11 +518,9 @@ def _looks_like_id_name(name: str) -> bool:
         return True
     if compact.endswith("_id") or compact.startswith("id_"):
         return True
-    # camelCase / uppercase suffix such as studentID, RecordID.
-    if re.search(r"[a-z]ID$", text):
+    if _ID_CAMEL_SUFFIX_RE.search(text):
         return True
-    # Common Chinese identifier column names (编号 / 序号 / 学号 / 工号 / 身份证号).
-    if re.search(r"(?:编号|序号|学号|工号|身份证号?)$", text):
+    if _ID_CHINESE_SUFFIX_RE.search(text):
         return True
     return False
 
@@ -471,17 +530,12 @@ def _has_leading_zero(token: str) -> bool:
 
 
 def _is_finite_numeric_token(token: str) -> bool:
-    """Conservative numeric token test used for inference only.
-
-    Leading-zero tokens ("001") are never considered numeric so codes and IDs
-    keep their zeros.  Non-finite tokens ("nan", "inf", "1e999") are not
-    counted as valid numeric values.
-    """
+    """推断用：ASCII 数值字面量且可解析为有限 float。"""
     if _has_leading_zero(token):
         return False
-    # pandas' numeric parser only understands ASCII numeric literals; do not
-    # let Python's float() (full-width digits, underscores) disagree with it.
     if not token.isascii() or "_" in token:
+        return False
+    if not _NUMERIC_TOKEN_RE.fullmatch(token):
         return False
     try:
         value = float(token)
@@ -490,41 +544,52 @@ def _is_finite_numeric_token(token: str) -> bool:
     return math.isfinite(value)
 
 
-def _infer_column_spec(name: str, series: pd.Series) -> ColumnSpec:
-    values: list[str] = []
+def _parse_iso_tokens(tokens: list[str]) -> pd.Series:
+    """推断用：解析 ISO 风格 token，不向调用方泄露 pandas 警告。"""
+    prepared = pd.Series(tokens, dtype=object)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            return pd.to_datetime(prepared, errors="coerce", format="mixed")
+        except (TypeError, ValueError, OverflowError):
+            try:
+                return pd.to_datetime(prepared, errors="coerce")
+            except (TypeError, ValueError, OverflowError):
+                return pd.Series([pd.NaT] * len(prepared), dtype="object")
+
+
+def _infer_column(name: str, series: pd.Series) -> ColumnSpec:
+    tokens: list[str] = []
     for value in series.tolist():
         if _is_missing_value(value):
             continue
-        token = value.strip() if isinstance(value, str) else str(value).strip()
-        if token != "":
-            values.append(token)
+        text = value.strip() if isinstance(value, str) else str(value).strip()
+        if text != "":
+            tokens.append(text)
 
-    count = len(values)
-    if count == 0:
-        # No evidence at all: do not claim numeric/datetime; exclude from checks.
+    if not tokens:
         return ColumnSpec(name=name, kind="ignore")
 
-    id_like_name = _looks_like_id_name(name)
-    if id_like_name:
-        if len(set(values)) == count:
-            return ColumnSpec(name=name, kind="id")
-        # An ID-looking column with duplicates is still an identifier, not a
-        # numeric measure; keep it as text so leading zeros are preserved and
-        # the user can mark it as ID explicitly.
+    if _looks_like_id_name(name):
+        # ID 类名称：非缺失值唯一才作为 id；重复时保守退回 categorical。
+        return ColumnSpec(
+            name=name,
+            kind="id" if len(set(tokens)) == len(tokens) else "categorical",
+        )
+
+    # 只要出现一个前导零 token，整列按文本保留（编码、编号、邮编等）。
+    if any(_has_leading_zero(token) for token in tokens):
         return ColumnSpec(name=name, kind="categorical")
 
-    # Any leading-zero token makes the whole column textual (codes, IDs, ZIPs).
-    if any(_has_leading_zero(token) for token in values):
-        return ColumnSpec(name=name, kind="categorical")
-
-    numeric_count = sum(1 for token in values if _is_finite_numeric_token(token))
-    # >= 80% finite numeric values: still suggest numeric so a few bad cells
-    # surface as conversion_failure rather than hiding the numeric column.
-    if numeric_count * 5 >= count * 4:
+    numeric_count = sum(
+        1 for token in tokens if _is_finite_numeric_token(token)
+    )
+    # >= 80% 有限数值 token -> numeric；少量坏值留给 conversion_failure 暴露。
+    if numeric_count * 5 >= len(tokens) * 4:
         return ColumnSpec(name=name, kind="numeric")
 
-    if all(_ISO_DATETIME_RE.match(token) for token in values):
-        parsed = _parse_datetimes(pd.Series(values, dtype=object))
+    if all(_ISO_DATETIME_RE.fullmatch(token) for token in tokens):
+        parsed = _parse_iso_tokens(tokens)
         if bool(parsed.notna().all()):
             return ColumnSpec(name=name, kind="datetime")
 
@@ -532,44 +597,30 @@ def _infer_column_spec(name: str, series: pd.Series) -> ColumnSpec:
 
 
 def infer_schema(raw_df: pd.DataFrame) -> list[ColumnSpec]:
-    """Suggest a conservative ColumnSpec list for ``raw_df``.
-
-    Suggestions (never applied automatically, never mutate the input):
-    unique ID-looking names -> id; leading-zero codes -> categorical;
-    >= 80% finite numeric tokens -> numeric; all ISO-like valid dates ->
-    datetime; all-missing columns -> ignore; everything else -> categorical.
-    """
+    """为 ``raw_df`` 给出保守的字段类型建议，不修改输入。"""
     if not isinstance(raw_df, pd.DataFrame):
         raise DatasetValidationError("raw_df 必须是 pandas DataFrame。")
     if not raw_df.columns.is_unique:
         raise DatasetValidationError("raw_df 的列名必须唯一，无法推断字段类型。")
     return [
-        _infer_column_spec(str(column), raw_df[column]) for column in raw_df.columns
+        _infer_column(str(column), raw_df[column]) for column in raw_df.columns
     ]
 
 
 # --------------------------------------------------------------------------- #
-# Public: apply_schema
+# apply_schema
 # --------------------------------------------------------------------------- #
 
 
 def apply_schema(
     raw_df: pd.DataFrame,
-    schema: list[ColumnSpec],
+    schema: list[ColumnSpec] | tuple[ColumnSpec, ...],
 ) -> tuple[pd.DataFrame, list[QualityIssue]]:
-    """Convert ``raw_df`` into an independent typed table plus conversion issues.
-
-    ``raw_df`` is never modified.  Empty / whitespace-only raw cells are treated
-    as original missing values (never as conversion failures); non-missing raw
-    values that cannot be parsed, plus non-finite numeric values, become
-    missing in the typed column and are reported once as ``conversion_failure``.
-    One issue is returned for every numeric/datetime column, including columns
-    with zero failures.  Other quality rules are produced by ``inspect_dataset``.
-    """
+    """把 ``raw_df`` 转成独立的类型化表，并返回转换失败问题。"""
     _require_frame(raw_df, "raw_df")
     schema_map = _validate_schema_map(schema, raw_df.columns, require_all=True)
 
-    typed_columns: dict[str, pd.Series] = {}
+    typed_columns: dict[Any, pd.Series] = {}
     conversion_issues: list[QualityIssue] = []
 
     for column in raw_df.columns:
@@ -584,8 +635,8 @@ def apply_schema(
             typed_columns[column] = typed_series
             conversion_issues.append(issue)
         elif spec.kind in ("categorical", "id"):
-            typed_columns[column] = _clean_text_series(raw_series)
-        else:  # ignore: keep the raw representation untouched
+            typed_columns[column] = _convert_text(raw_series, column)
+        else:  # ignore：原样深拷贝
             typed_columns[column] = raw_series.copy(deep=True)
 
     typed_df = pd.DataFrame(
@@ -600,21 +651,16 @@ def apply_schema(
 
 
 # --------------------------------------------------------------------------- #
-# Public: validate_config
+# validate_config
 # --------------------------------------------------------------------------- #
 
 
 def validate_config(
     typed_df: pd.DataFrame,
-    schema: list[ColumnSpec],
+    schema: list[ColumnSpec] | tuple[ColumnSpec, ...],
     config: AnalysisConfig,
 ) -> None:
-    """Validate field roles, group labels, stratum relation and parameters.
-
-    Returns ``None`` on success; raises :class:`ConfigurationError` with a
-    user-actionable message otherwise.  Sample-size conditions are result
-    states (handled by statistics), never configuration errors.
-    """
+    """校验字段角色、分组标签、分层关系与数值参数；成功返回 None。"""
     _require_frame(typed_df, "typed_df")
     schema_map = _validate_schema_map(schema, typed_df.columns, require_all=False)
     if not isinstance(config, AnalysisConfig):
@@ -624,9 +670,9 @@ def validate_config(
     value_col = config.value_col
     stratum_col = config.stratum_col
 
-    if not isinstance(group_col, str) or group_col == "":
+    if not isinstance(group_col, str) or group_col.strip() == "":
         raise ConfigurationError("config.group_col 必须是非空字符串。")
-    if not isinstance(value_col, str) or value_col == "":
+    if not isinstance(value_col, str) or value_col.strip() == "":
         raise ConfigurationError("config.value_col 必须是非空字符串。")
 
     for label, column in (("分组字段", group_col), ("目标数值字段", value_col)):
@@ -652,12 +698,14 @@ def validate_config(
         )
 
     if stratum_col is not None:
-        if not isinstance(stratum_col, str) or stratum_col == "":
+        if not isinstance(stratum_col, str) or stratum_col.strip() == "":
             raise ConfigurationError("config.stratum_col 必须是非空字符串或 None。")
         if stratum_col not in typed_df.columns:
             raise ConfigurationError(f"分层字段「{stratum_col}」不存在于数据列中。")
         if stratum_col not in schema_map:
-            raise ConfigurationError(f"分层字段「{stratum_col}」不在字段配置 schema 中。")
+            raise ConfigurationError(
+                f"分层字段「{stratum_col}」不在字段配置 schema 中。"
+            )
         if stratum_col == group_col:
             raise ConfigurationError("分组字段与分层字段不能相同。")
         if stratum_col == value_col:
@@ -665,7 +713,8 @@ def validate_config(
         stratum_kind = schema_map[stratum_col].kind
         if stratum_kind != "categorical":
             raise ConfigurationError(
-                f"分层字段「{stratum_col}」必须是 categorical 类型（当前为 {stratum_kind}）。"
+                f"分层字段「{stratum_col}」必须是 categorical 类型"
+                f"（当前为 {stratum_kind}）。"
             )
 
     if not isinstance(config.group_a, str) or not isinstance(config.group_b, str):
@@ -676,7 +725,7 @@ def validate_config(
     available_labels = {
         value
         for value in typed_df[group_col].dropna().tolist()
-        if isinstance(value, str)
+        if isinstance(value, str) and value.strip() != ""
     }
     missing_labels: list[str] = []
     if config.group_a not in available_labels:

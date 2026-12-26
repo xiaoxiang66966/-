@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Prepare the Palmer Penguins (simplified table) dataset for DataPrism.
+"""准备 Palmer Penguins（简化表）数据集。
 
-Local-first workflow::
+本地优先流程::
 
     python scripts/prepare_penguins.py
     python scripts/prepare_penguins.py --raw path/to/penguins.csv
     python scripts/prepare_penguins.py --root /tmp/root --raw fixture.csv
     python scripts/prepare_penguins.py --download
 
-The script reads the source CSV, copies the untouched source bytes into
-``data/raw/penguins.csv``, appends a 1-based ``record_id`` column and writes a
-standard UTF-8 comma/LF CSV to ``data/processed/penguins.csv``.  It then
-regenerates ``configs/datasets/penguins.json``, ``data/sources.json`` and
-``data/README.md`` from the actual bytes.  Default operation never touches the
-network; ``--download`` is explicit and optional.
+读取本地原始 CSV，把未经改动的原字节复制到 ``data/raw/penguins.csv``，
+在首列追加从 1 开始的 ``record_id``，并写出标准 UTF-8 逗号/LF CSV
+``data/processed/penguins.csv``；随后根据实际字节重新生成
+``configs/datasets/penguins.json``、``data/sources.json`` 与
+``data/README.md``。默认不访问网络，``--download`` 为显式可选操作。
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-try:  # running as ``python scripts/prepare_penguins.py``
+try:  # 直接以 ``python scripts/prepare_penguins.py`` 运行
     from _data_common import (
         README_REL,
         REPO_ROOT,
@@ -32,6 +31,7 @@ try:  # running as ``python scripts/prepare_penguins.py``
         DataPrepError,
         DownloadError,
         atomic_write_bytes,
+        build_processed_csv,
         configure_utf8_stdio,
         describe_output,
         ensure_downloaded,
@@ -44,9 +44,8 @@ try:  # running as ``python scripts/prepare_penguins.py``
         resolve_csv_source,
         resolve_retrieval,
         sha256_bytes,
-        build_processed_csv,
     )
-except ModuleNotFoundError:  # imported via importlib without scripts/ on sys.path
+except ModuleNotFoundError:  # 通过 importlib 导入且 scripts/ 不在 sys.path
     _SCRIPT_DIR = Path(__file__).resolve().parent
     if str(_SCRIPT_DIR) not in sys.path:
         sys.path.insert(0, str(_SCRIPT_DIR))
@@ -57,6 +56,7 @@ except ModuleNotFoundError:  # imported via importlib without scripts/ on sys.pa
         DataPrepError,
         DownloadError,
         atomic_write_bytes,
+        build_processed_csv,
         configure_utf8_stdio,
         describe_output,
         ensure_downloaded,
@@ -69,7 +69,6 @@ except ModuleNotFoundError:  # imported via importlib without scripts/ on sys.pa
         resolve_csv_source,
         resolve_retrieval,
         sha256_bytes,
-        build_processed_csv,
     )
 
 LABEL = "penguins"
@@ -91,14 +90,13 @@ CITATION = (
     "(Antarctica) penguin data. R package. doi:10.5281/zenodo.3960218"
 )
 
-#: SHA-256 of the original simplified penguins.csv supplied by the user
-#: (344 records, 8 columns, LF).  Used to verify local sources and as the
-#: expected value for the explicit ``--download`` path.
+#: 用户本地提供的简化 penguins.csv 原件的 SHA-256（344 条、8 列、LF）。
+#: 用于校验本地来源，也作为显式 ``--download`` 的期望哈希。
 EXPECTED_RAW_SHA256 = "f204db2c753b0937caac3cb35258562c14f073e4bbc76be24b4c51ce22767a93"
 EXPECTED_RAW_SIZE = 15241
 KNOWN_RECORDS = 344
 
-#: Original simplified penguins table, in its original column order.
+#: 原始简化企鹅表的列顺序。
 SOURCE_COLUMNS: tuple[str, ...] = (
     "species",
     "island",
@@ -173,8 +171,8 @@ def _description(records: int, columns: int) -> str:
     )
 
 
-def _resolve_default_source(root: Path) -> bytes:
-    """Use the verified raw file in ``root/data/raw`` (or supply ``--raw``)."""
+def _default_source(root: Path) -> bytes:
+    """使用 ``root/data/raw`` 中经哈希校验的原始文件（否则需 ``--raw``）。"""
 
     data, _ = resolve_csv_source(
         root,
@@ -185,8 +183,39 @@ def _resolve_default_source(root: Path) -> bytes:
     return data
 
 
+def _validate_header(header: Sequence[str]) -> None:
+    if list(header) != list(SOURCE_COLUMNS):
+        raise DataPrepError(
+            f"{LABEL}: 原始 CSV 表头与已知 Palmer Penguins 简化表不一致。\n"
+            f"期望列：{','.join(SOURCE_COLUMNS)}\n实际列：{','.join(header)}"
+        )
+
+
+def _fetch_explicit(
+    root_path: Path, raw_dest: Path, opener: Callable[..., Any] | None
+) -> bool:
+    """执行显式下载；仅当本次确实写入了新文件时返回 True。"""
+
+    try:
+        outcome = ensure_downloaded(
+            DOWNLOAD_URL,
+            EXPECTED_RAW_SHA256,
+            raw_dest,
+            opener=opener,
+            label=f"{LABEL} 原始 CSV",
+        )
+    except DownloadError as exc:
+        print(
+            f"[{LABEL}] 警告: {exc}；不会中断本地流程，回退到本地原始文件。",
+            file=sys.stderr,
+        )
+        return False
+    print(f"[{LABEL}] --download: {outcome}（{RAW_REL}）")
+    return outcome == "downloaded"
+
+
 def build_config(entry: dict[str, Any]) -> dict[str, Any]:
-    """Build the dataset config from actual counters and source provenance."""
+    """根据实际计数与来源信息构造数据集配置。"""
 
     records = int(entry["records"])
     columns = int(entry["columns"])
@@ -234,24 +263,20 @@ def prepare(
     received_date: str | None = None,
     opener: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    """Prepare Penguins files under *root* and return the new sources entry.
+    """在 *root* 下准备 Penguins 文件并返回新的 sources 条目。
 
-    Parameters
-    ----------
+    参数
+    ----
     root:
-        Repository root (or a temporary root for tests).  Defaults to the
-        repository containing this script.
+        仓库根（或测试用临时根）；默认是脚本所在仓库。
     raw:
-        Optional local source CSV.  It is read only and never modified.
+        可选本地来源 CSV；只读，不修改。
     download:
-        Explicit opt-in to the official URL download; defaults to ``False``.
-        Network failure falls back to a usable local source.
+        显式开启官方 URL 下载，默认 ``False``；网络失败回退到可用的本地来源。
     received_date:
-        Optional ISO date for ``retrieved_date`` (local receipt date).  When
-        omitted, an existing entry's date is preserved for the same raw bytes,
-        otherwise today's local date is used.
+        可选的 ISO 本地接收日期；省略时对相同原始字节沿用已有日期，否则取今天。
     opener:
-        Injectable urllib-style opener used only by offline tests.
+        可注入的 urllib 风格 opener，仅用于离线测试。
     """
 
     root_path = (REPO_ROOT if root is None else Path(root)).resolve()
@@ -259,57 +284,38 @@ def prepare(
     processed_dest = root_path / PROCESSED_REL
 
     document = load_sources(root_path)
-    existing_entry = find_dataset_entry(document, DATASET_ID)
+    previous = find_dataset_entry(document, DATASET_ID)
 
     downloaded_now = False
     if download:
-        try:
-            outcome = ensure_downloaded(
-                DOWNLOAD_URL,
-                EXPECTED_RAW_SHA256,
-                raw_dest,
-                opener=opener,
-                label=f"{LABEL} 原始 CSV",
-            )
-        except DownloadError as exc:
-            print(
-                f"[{LABEL}] 警告: {exc}；不会中断本地流程，回退到本地原始文件。",
-                file=sys.stderr,
-            )
-        else:
-            downloaded_now = outcome == "downloaded"
-            print(f"[{LABEL}] --download: {outcome}（{RAW_REL}）")
+        downloaded_now = _fetch_explicit(root_path, raw_dest, opener)
 
     if raw is not None:
         source_bytes = read_source_bytes(raw, label=f"{LABEL} 原始 CSV")
     else:
-        source_bytes = _resolve_default_source(root_path)
+        source_bytes = _default_source(root_path)
 
     header, rows = parse_delimited(
         source_bytes, delimiter=",", label=f"{LABEL} 原始 CSV"
     )
-    if header != list(SOURCE_COLUMNS):
-        raise DataPrepError(
-            f"{LABEL}: 原始 CSV 表头与已知 Palmer Penguins 简化表不一致。\n"
-            f"期望列：{','.join(SOURCE_COLUMNS)}\n实际列：{','.join(header)}"
-        )
+    _validate_header(header)
 
     processed_bytes, records, columns = build_processed_csv(header, rows)
     raw_sha = sha256_bytes(source_bytes)
     processed_sha = sha256_bytes(processed_bytes)
 
-    # All validation is complete before anything under data/ is modified.
+    # 全部校验完成之后才改动 data/ 下的内容。
     install_raw_file(raw_dest, source_bytes, label=f"{LABEL} 原始 CSV")
     atomic_write_bytes(processed_dest, processed_bytes)
 
-    content_matches_existing = bool(
-        existing_entry
-        and existing_entry.get("raw_sha256") == raw_sha
-        and existing_entry.get("raw_archive_sha256") in (None, "")
+    same_content = bool(
+        previous
+        and previous.get("raw_sha256") == raw_sha
+        and previous.get("raw_archive_sha256") in (None, "")
     )
     retrieval = resolve_retrieval(
-        existing=existing_entry,
-        content_matches_existing=content_matches_existing,
+        existing=previous,
+        content_matches_existing=same_content,
         downloaded_now=downloaded_now,
         received_date=received_date,
         local_note=LOCAL_RETRIEVAL_NOTE,
@@ -344,8 +350,7 @@ def prepare(
         "citation": CITATION,
         "preparation": PREPARATION,
     }
-    config = build_config(entry)
-    finalize_dataset(root_path, entry, config)
+    finalize_dataset(root_path, entry, build_config(entry))
 
     describe_output(
         LABEL,
