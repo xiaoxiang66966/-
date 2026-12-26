@@ -31,7 +31,7 @@ DataPrism 是一个在本地运行的交互式数据分析工具：读取 CSV、
 第一版范围：逗号分隔 CSV（UTF-8 BOM / UTF-8 / GB18030）、最多 20 MiB、100,000 行、
 100 列；一个分类字段的两个组、一个数值指标；最多一个分类分层字段；四个预设方案；
 四类图；HTML / JSON / 统计 CSV 导出。非目标（登录、云端数据库、外部模型 API、
-Excel、机器学习、因果推断等）见 [README 的范围与已知限制](../README.md#scope)。
+Excel、机器学习、因果推断等）见 [指南的范围与已知限制](guide.md#scope)。
 
 ## 2. 分层与模块依赖
 
@@ -127,11 +127,12 @@ flowchart TB
 ├── tests/                          # 单元、集成、数据准备、污染与评测测试
 ├── docs/
 │   ├── 接口约定.md / assumptions.md
+│   ├── guide.md / acceptance.md
 │   └── architecture.md / methods.md / testing.md
 ```
 
 > 生成脚本、评测输出与 Notebook 的具体文件清单以仓库实际内容为准；生成与复现命令见
-> [README 的评测与复现](../README.md#evaluation)。
+> [指南的评测与复现](guide.md#evaluation)。根 `README.md` 保留原项目简介。
 
 ## 4. 主数据流
 

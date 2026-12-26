@@ -15,7 +15,7 @@
   nbclient 0.11.0 / nbformat 5.11.1 / ipykernel 7.4.0。
 - `requirements-lock.txt` 由该环境 `pip freeze --exclude-editable` 生成（119 个包），
   文件头记录 CPython 3.11.9 / Windows；editable 项目本身不写入依赖锁。
-- 使用 PyPI 镜像仅为了本机安装速度；README 中保留常规 `pip install -e ".[dev]"` 命令。
+- 使用 PyPI 镜像仅为了本机安装速度；docs/guide.md 中保留常规 `pip install -e ".[dev]"` 命令。
 - 最终 wheel 构建（`pip wheel --no-deps --no-build-isolation`）成功：84,648 bytes，
   18 个条目，包含 `dataprism/templates/report.html.j2`（36,731 bytes），证明模板包数据
   可由非 editable 安装获得。
@@ -186,7 +186,7 @@ AppTest 的 5 个场景：
 
 - 产物：`results.csv` **304 行 × 47 列**（参考 4 + 75 文件×4 方案）、
   `detection_metrics.csv` **380 行**、`iqr_candidates.csv` **76 行**、
-  `timings.csv` **9 行**、`run_metadata.json`、`evaluation/README.md`。
+  `timings.csv` **9 行**、`run_metadata.json`。
 - Student 默认参考（S0，school GP vs MS，G3；address 分层）：n_a=349、n_b=46；
   mean_a=10.489971、mean_b=9.847826、difference=0.642145（a_higher）；参考四方案
   数值相同（参考无缺失/重复/IQR 候选）；参考不存在完整分层反转（R 层同向、U 层反向）。
@@ -224,9 +224,12 @@ AppTest 的 5 个场景：
   `generate_demo_data.py` + `--check` + `git diff --exit-code -- data/demo`，
   `coverage run --source=dataprism -m pytest`，`coverage report --fail-under=80`；
   本地用 PyYAML 解析通过；**远端 Actions 尚未实际运行**。
-- `README.md`（677+ 行）、`CONTRIBUTING.md`、`docs/architecture.md`、`docs/methods.md`、
-  `docs/testing.md`、`docs/assumptions.md`、本文件；MIT `LICENSE` 保留；
-  第三方数据许可/引用单独记录；README 链接/锚点本地检查 0 问题。
+- `README.md`（按用户要求恢复为 `main` 原样的项目简介）、`docs/guide.md`（完整使用与
+  技术指南，原扩展版 README 迁入）、`CONTRIBUTING.md`、`docs/architecture.md`、
+  `docs/methods.md`、`docs/testing.md`、`docs/assumptions.md`、本文件；MIT `LICENSE`
+  保留；第三方数据许可/引用单独记录；指南链接/锚点本地检查 0 问题。
+- 按用户要求删除了两个新增辅助 README：`evaluation/README.md` 与
+  `tests/fixtures/data_prep/README.md`；`data/README.md` 保留来源记录。
 - 最终全量：`coverage run --source=dataprism -m pytest -q` →
   **310 passed, 106 subtests, 0 failed, 0 skipped, exit 0；37.01 s**；
   `coverage report --fail-under=80` → **TOTAL 90%（1836 stmts，184 miss），exit 0**。
@@ -240,7 +243,7 @@ AppTest 的 5 个场景：
 
 | 验收项 | 状态 | 实际证据 |
 | --- | --- | --- |
-| 新环境按 README 安装并启动成功 | **已验证（本机）** | 新建 CPython 3.11.9 `.venv`；`pip install -e ".[dev]"` 成功；`pip check` 通过；Streamlit headless health/首页 200；第二台机器/其他 OS 未验证 |
+| 新环境按 docs/guide.md 安装并启动成功 | **已验证（本机）** | 新建 CPython 3.11.9 `.venv`；`pip install -e ".[dev]"` 成功；`pip check` 通过；Streamlit headless health/首页 200；第二台机器/其他 OS 未验证 |
 | 上传合法 CSV 完成配置、体检、方案对比、导出 | **已验证** | AppTest 上传合法 CSV→自动字段建议→执行→3 个下载按钮；upload 文件替换失效并可重跑；核心闭环与报告测试通过 |
 | 失败输入产生友好提示，不显示无关堆栈 | **已验证** | AppTest 上传重复表头只显示侧栏错误、0 exception、无下载；io 测试覆盖空/仅表头/重名/畸形/非法字节/上限等 |
 | 所有统计显示样本范围、有效样本数与参数 | **已验证** | 方案表/各层表/审计/报告/JSON；测试覆盖总行数、有效 n、低样本与不可计算原因 |
@@ -248,22 +251,22 @@ AppTest 的 5 个场景：
 | 改变文件或配置后不残留旧结果 | **已验证** | AppTest：改 `min_group_n`、方案子集、替换上传文件均出现“旧分析结果已失效”且下载消失、重跑得新 state key；`compute_state_key` 单测覆盖 SHA/选项/schema/config/方案/版本 |
 | HTML 报告断网可打开；JSON 可严格解析 | **已验证（静态/本地）** | 报告无外部资源、Plotly JS 内联一次；headless Chrome `file://` 5/5 图、0 error；JSON `allow_nan=False` + 严格解析测试；未做断网抓包/其他浏览器 |
 | 自动化测试和覆盖率检查通过 | **已验证** | 310 passed, 106 subtests, 0 failed, 0 skipped；coverage 90%≥80，exit 0 |
-| 五人均有核心代码、测试、PR 与审查记录 | **部分/未验证** | 仓库既有历史含 A–D 已有 PR/合并；本次 E 及集成工作在本地分支，未推送、未创建新 PR/审查；不伪造记录；以真实 GitHub 页面为准 |
-| README、许可证、贡献指南、架构与已知限制齐全 | **已验证** | README/CONTRIBUTING/LICENSE/docs architecture/methods/testing/assumptions/acceptance；本文件与验证状态表 |
+| 五人均有核心代码、测试、PR 与审查记录 | **部分/未验证** | 仓库既有历史含 A–D 已有 PR/合并；功能分支已推送至 origin，但未创建新 PR/审查；不伪造记录；以真实 GitHub 页面为准 |
+| 原始 README、指南、许可证、贡献指南、架构与已知限制齐全 | **已验证** | 根 README 保留 main 原样；完整内容在 docs/guide.md；CONTRIBUTING/LICENSE/docs architecture/methods/testing/assumptions/acceptance |
 | 真实数据两数据集可准备、来源可追溯、参考不改 | **已验证（本地流程）** | 344/395 行、实际 SHA 与字节数；raw/processed 对应；sources/config/data README；`tests/test_preparation.py` 18 passed；在线下载未验证 |
 | 污染真值精确、确定性与基线处理 | **已验证** | 75/75 truth 与真实质量模块 0 mismatch；`--check` 字节一致；检测指标基线与空分母单测；`pre_contamination_statistics` 与真实 pipeline 一致 |
 | 评测/Notebook 来自实际运行、无手填 | **已验证** | 15:43:14Z 运行、304/380/76/9 行；Notebook 95 outputs、0 errors、复现断言通过；timings 与 15 个方向变化来自数据 |
 | 不使用真实数据替代已知答案测试 | **已验证** | 合成 Simpson/outlier/injected 真值测试独立存在；真实数据只作演示/污染实验 |
-| Adult 可选、混合污染等范围外 | **明确未实现** | README 限制、sources `optional_not_included`、docs/methods；不声称支持 |
+| Adult 可选、混合污染等范围外 | **明确未实现** | docs/guide.md 限制、sources `optional_not_included`、docs/methods；不声称支持 |
 
 ## 6. 明确未验证或未完成（不得当作通过）
 
 1. **在线 `--download`**：两个准备脚本默认只读本地文件；`--download` 的真实联网下载
    未运行（用本地 fake opener 测试了哈希不一致不覆盖/网络失败回退）。源 URL 与期望
    哈希已记录，`download_verified=false`。
-2. **GitHub 远端**：分支 `feature/integration-reporting-data` 只在本地；未 push、未创建
-   PR、未进行人工审查、未触发 GitHub Actions（`ubuntu-latest`）。仓库既有合并记录
-   不能替代本次 E/集成工作的真实 PR/审查；不伪造五人贡献记录。
+2. **GitHub 远端**：功能分支 `feature/integration-reporting-data` 已推送到 `origin`；
+   未创建 PR、未进行人工审查、未触发 GitHub Actions（`ubuntu-latest`）。仓库既有
+   合并记录不能替代本次 E/集成工作的真实 PR/审查；不伪造五人贡献记录。
 3. **CI 远端执行**：YAML 已本地解析；未在 GitHub Actions 实际运行；跨平台依赖安装
    未由本机验证（本机 Windows，CI 为 Ubuntu）。
 4. **第二台机器全新安装/其他 OS/其他硬件**：未验证；耗时只代表本机与本次运行。

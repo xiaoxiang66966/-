@@ -171,7 +171,7 @@ Notebook：`notebooks/evaluation.ipynb` 以实际产物生成表与图（已知�
 编写时，该 Notebook **已真实执行并保存输出**：39 个单元、27 个代码单元、
 `execution_count` 1～27、95 项输出、0 个 error，`language_info` 为 3.11.9；其中
 包含真实 CSV/元数据读取结果、3 个 Plotly 图输出与哈希一致性自检。本文档另用
-README 的 `nbconvert` 命令在**临时副本**上重新执行成功（exit 0，约 8.4 s，未改写
+docs/guide.md 的 `nbconvert` 命令在**临时副本**上重新执行成功（exit 0，约 8.4 s，未改写
 仓库内 Notebook）。复跑命令与结果见 [验证状态](#verification)。
 
 Notebook 中的实际检测聚合输出（来自当前 23:43:14Z 版评测产物，Notebook 亦于
@@ -220,7 +220,7 @@ precision=recall=1.0000），无预测/无真值的 285 个文件×规则组合�
 
 | 检查 | 实际结果 |
 | --- | --- |
-| 脚本 `--help`（`generate_demo_data.py`、`prepare_penguins.py`、`prepare_students.py`、`run_evaluation.py`） | 均正常输出；README 命令/选项按实际 help 校对 |
+| 脚本 `--help`（`generate_demo_data.py`、`prepare_penguins.py`、`prepare_students.py`、`run_evaluation.py`） | 均正常输出；docs/guide.md 命令/选项按实际 help 校对 |
 | `python scripts/generate_demo_data.py --check` | `OK: 5 demo files match deterministic regeneration (seed=42).`（exit 0） |
 | `prepare_penguins.py --root <临时目录> --raw data/raw/penguins.csv` | exit 0；344 条、9 列，processed SHA-256 `2ab43189…d61d8e7` 与仓库一致 |
 | `prepare_students.py --root <临时目录> --raw data/raw/student-mat.csv` | exit 0；395 条、34 列，processed SHA-256 `7863291d…19db390` 与仓库一致 |
@@ -246,7 +246,7 @@ CSV／替换文件后旧结果失效／非法重复表头；evaluation 与 Noteb
 | Notebook 实际执行 | 23:43:24 以 `python -m jupyter nbconvert --to notebook --execute --inplace notebooks/evaluation.ipynb` 真执行（7.3 s）：**39 cells / 27 code / 95 outputs / 0 errors**，779,522 bytes；Notebook 自检“全部单元格执行完成，无断言失败”与产物哈希一致 |
 | Streamlit AppTest | **5 passed**（5.50 s）：欢迎页、Simpson 全流程（S0–S3 差值 11、完整分层反转）、异常值敏感（S0 A 较高 → S2 B 较高，反向方案 S2）、HTML/JSON/CSV 下载按钮、真实/人工污染标签、`demo_injected` truth 对账；真实 `file_uploader.set_value` 上传合法 CSV（A/B 均值 12.5/15.5）→ 字段推断 → 执行 → 导出 → 同一上传控件替换文件后提示“旧分析结果已失效”、下载消失 → 重跑（新 A 均值 95/6≈15.8333）；重复表头 `a,a` 上传仅显示“原始表头存在重复列名”友好错误、无 exception、无下载按钮；配置变化与方案子集失效亦已覆盖；0 exception |
 | Streamlit 服务 | 文档编写者以 headless + 临时端口 8765 实际启动：health 200 `ok`、首页 200；检查后已停止进程。无 Selenium/Playwright 真实浏览器逐页人工点击 E2E（AppTest 为非浏览器） |
-| 新环境按 README 安装 | 本机按 README 以 Python 3.11.9 新建 `.venv` + `pip install -e ".[dev]"` 成功（lead）；未在另一台全新机器或其他 OS 重做 |
+| 新环境按指南安装 | 本机按 docs/guide.md 以 Python 3.11.9 新建 `.venv` + `pip install -e ".[dev]"` 成功（lead）；未在另一台全新机器或其他 OS 重做 |
 
 > 本节数字来自 lead 冻结版最终验收与文档编写者独立复核（pytest/coverage 终端、
 > `evaluation/run_metadata.json`、`evaluation/timings.csv`、Notebook 输出）；不把
@@ -256,9 +256,9 @@ CSV／替换文件后旧结果失效／非法重复表头；evaluation 与 Noteb
 
 - **真实在线 `--download`**：没有联网执行；`data/sources.json` 的
   `download_verified=false`。仅用假 opener 测试校验/拒绝/回退逻辑。
-- **GitHub 远端 PR / 审查 / 推送 / Actions**：当前只在本地分支
-  `feature/integration-reporting-data` 工作，没有推送到远端、创建 PR 或审查
-  记录；无法验证远端 Actions 运行；不伪造五人记录，也不声称 CI 远端已通过。
+- **GitHub 远端 PR / 审查 / Actions**：功能分支 `feature/integration-reporting-data`
+  已推送到远端；未创建 PR、未进行审查，也没有可核验的远端 Actions 运行记录；
+  不伪造五人记录，也不声称 CI 远端已通过。
 - **跨机器耗时 / 其他 OS / 其他硬件**：耗时只是 Windows 本机结果；未验证
   macOS/Linux 本地、Ubuntu CI 实跑；不设硬性耗时阈值。
 - **真实浏览器 E2E / 逐页人工点击**：`tests/test_app_flow.py` 用 Streamlit
@@ -276,7 +276,7 @@ CSV／替换文件后旧结果失效／非法重复表头；evaluation 与 Noteb
 <a id="unverified"></a>
 ## 8. 文档与复现一致性检查
 
-- 本文、[README](../README.md)、[CONTRIBUTING](../CONTRIBUTING.md) 与
+- 本文、[指南](guide.md)、[CONTRIBUTING](../CONTRIBUTING.md) 与
   [methods](methods.md)、[architecture](architecture.md) 中出现的脚本/测试命令
   以实际 `--help` 和仓库文件为准；若后续修改了 CLI 参数、路径、测试文件名或
   评测输出列，请同步更新这些文档。

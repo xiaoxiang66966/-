@@ -36,7 +36,7 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 ```
 
-镜像源属于个人网络环境，不写入仓库配置或 README 的通用命令；如确需使用，请在
+镜像源属于个人网络环境，不写入仓库配置或 docs/guide.md 的通用命令；如确需使用，请在
 本地临时指定，并确认实际安装的版本。安装后可运行
 `python -m pip show dataprism` 与 `python -c "import dataprism; print(dataprism.__version__)"`
 确认可编辑安装生效。不要手工修改 `sys.path` 作为长期方案。
@@ -207,7 +207,7 @@ git merge origin/main
 
 以下流程是团队约定；**是否已发生、由谁审查、CI 是否在 GitHub 远端通过，以
 GitHub 仓库实际 Issue/PR/Actions 页面为准**。当前交付工作区无法创建或验证真实
-远端 PR/审查记录，因此不在 README 或文档中声称“五人 PR/审查已完成”。本地分支、
+远端 PR/审查记录，因此不在指南或文档中声称“五人 PR/审查已完成”。本地分支、
 提交与测试记录也不能替代远端审查；不要把计划写成已完成。
 
 ## 5. 测试与覆盖率
@@ -263,7 +263,7 @@ python -m coverage report --fail-under=80
 | `configs/datasets/demo_injected.json` | 随演示数据理解维护（非准备脚本生成） | 合成 `injected.csv` 的显式配置：`record_id` 标为 `id`，以展示 `duplicate_key` 真值；改动需与 `injected_truth.json` / AppTest 同步 |
 | `data/injected/*.csv`、`*.truth.json` | `python scripts/inject_quality_issues.py` | 固定比例/种子；truth 与 CSV 成对更新；不手改真值集合 |
 | `evaluation/*.csv`、`*.json` | `python scripts/run_evaluation.py` | 数字只能来自真实运行；空分母、不可计算行保留 |
-| `notebooks/evaluation.ipynb` | 重新执行 Notebook 并保存输出 | 不手写“实验已通过”的数字；见 README 的 Notebook 重执行命令 |
+| `notebooks/evaluation.ipynb` | 重新执行 Notebook 并保存输出 | 不手写“实验已通过”的数字；见 docs/guide.md 的 Notebook 重执行命令 |
 | `requirements-lock.txt` | 在实际安装成功的 Python 3.11 环境生成 | 注明 Python 版本与平台；不编造未经安装验证的版本 |
 
 注意：CI 的 `git diff --exit-code -- data/demo` 依赖演示数据已被 Git 跟踪。生成或
@@ -272,8 +272,8 @@ python -m coverage report --fail-under=80
 则独立校验磁盘文件。提交前同时确认 `evaluation/` 等生成物是否按团队约定入库，
 不要把只应本地保留的临时/缓存文件一起提交。
 
-文档（README、`docs/`）中的命令、选项、路径和验证结论必须与最终实现一致；修改
-脚本参数或测试命令时同步更新 README、`docs/methods.md`、`docs/testing.md` 与
+文档（`docs/`、根目录说明）中的命令、选项、路径和验证结论必须与最终实现一致；修改
+脚本参数或测试命令时同步更新 `docs/guide.md`、`docs/methods.md`、`docs/testing.md` 与
 本文件。验证状态分为“已实际运行”与“未验证”；未运行或环境不允许的检查明确
 标注，不改写成通过。
 
@@ -326,6 +326,7 @@ E 审 D 的集成流程；共享接口与依赖变更由提出者在 PR 中明�
   以课程资料为准）
 - [接口约定](docs/接口约定.md)、[实现假设](docs/assumptions.md)、
   [架构](docs/architecture.md)、[方法](docs/methods.md)、[测试](docs/testing.md)
-- [README](README.md) 的安装、数据准备、运行与验证状态章节
+- [完整指南](docs/guide.md) 的安装、数据准备、运行与验证状态章节（根 `README.md`
+  按用户要求保留原项目简介）
 - GitHub 官方文档：邀请协作者、身份认证、创建 Pull Request；Git 下载
   <https://git-scm.com/downloads>。网页操作以实际页面为准。
